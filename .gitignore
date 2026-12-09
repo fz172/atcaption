@@ -1,0 +1,39 @@
+# --- Data: audio, models, datasets (never commit) ---
+raw/
+processed/
+staging/
+training_samples/
+benchmarks/
+releases/
+models/
+
+# Audio containers (defense-in-depth, in case audio lands outside raw/)
+*.mp3
+*.wav
+*.opus
+*.m4a
+*.flac
+*.ogg
+*.webm
+*.mp4
+
+# Model / weight artifacts
+*.bin
+*.safetensors
+
+# --- Python / tooling ---
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+
+# --- macOS ---
+.DS_Store
+
+# --- Editors / IDEs ---
+.idea/
+.vscode/

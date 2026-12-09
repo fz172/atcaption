@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "atcaption"
+version = "0.1.0"
+description = "LiveATC training data harnessing and transcription pipeline for cockpit ATC ASR"
+readme = "PRD.md"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "numpy",
+    "soundfile",
+    "onnxruntime",
+    "silero-vad",
+    "torch",
+    "faster-whisper",
+    "ctranslate2",
+    "transformers>=4.45,<5",
+    "peft>=0.12",
+    "accelerate>=0.34",
+    "safetensors",
+    "huggingface-hub",
+    "tqdm",
+]
+
+[project.optional-dependencies]
+gemini = ["google-genai>=1.0.0"]
+packaging = ["datasets>=2.19"]
+
+[project.scripts]
+atcaption = "atcaption.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/atcaption"]
