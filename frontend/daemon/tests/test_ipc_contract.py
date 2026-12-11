@@ -1,0 +1,231 @@
+"""Contract tests for the daemon↔UI IPC wire format (REQUIREMENTS §7.1).
+
+Parses the golden samples in ``frontend/ipc/contract.json`` — the same file
+the Dart test suite consumes — so both sides are held to one wire format.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from atcaption_daemon.ipc import (
+    COMMAND_TYPES,
+    CONTRACT_VERSION,
+    EVENT_TYPES,
+    Ack,
+    ContractError,
+    Diagnostics,
+    GetState,
+    Pause,
+    Resume,
+    SetCallsign,
+    SetHotwordRadius,
+    SetLocation,
+    SetLogging,
+    SetSquelch,
+    State,
+    Status,
+    TranscriptFinal,
+    TranscriptPartial,
+    decode_line,
+    encode_frame,
+)
+
+CONTRACT_JSON = Path(__file__).resolve().parents[2] / "ipc" / "contract.json"
+
+
+@pytest.fixture(scope="module")
+def samples() -> list[dict]:
+    doc = json.loads(CONTRACT_JSON.read_text(encoding="utf-8"))
+    assert doc["version"] == CONTRACT_VERSION
+    return doc["samples"]
+
+
+# --------------------------------------------------------------------------
+# golden samples
+# --------------------------------------------------------------------------
+
+
+def test_golden_samples_all_parse(samples):
+    frames = [decode_line(json.dumps(s)) for s in samples]
+    assert len(frames) == len(samples) >= 14
+
+
+def test_golden_samples_roundtrip(samples):
+    for s in samples:
+        line = encode_frame(decode_line(json.dumps(s)))
+        assert "\n" not in line  # one frame per line
+        again = decode_line(line)
+        assert again.to_dict() == decode_line(json.dumps(s)).to_dict()
+
+
+def test_sample_coverage(samples):
+    types = {s["type"] for s in samples}
+    assert types == EVENT_TYPES | COMMAND_TYPES, "every frame type needs a golden sample"
+
+
+def test_type_spaces_are_disjoint():
+    assert not (EVENT_TYPES & COMMAND_TYPES)
+
+
+# --------------------------------------------------------------------------
+# constructed frames round-trip
+# --------------------------------------------------------------------------
+
+
+def _all_frames():
+    return [
+        TranscriptPartial(id="a1", utc_start="2026-12-11T12:34:52Z", text="hello", is_ownship=True),
+        TranscriptFinal(id="a1", utc_start="2026-12-11T12:34:52Z", text="hello.", is_ownship=False, latency_ms=1234),
+        TranscriptFinal(id="a2", utc_start="2026-12-11T12:34:52Z", text="x", latency_ms=None),
+        Status(state="transcribing", detail="clip 3/5"),
+        Diagnostics(level="error", msg="alsa open failed"),
+        State(
+            rx="paused",
+            version="deadbeef+model-v7",
+            settings={"font_size_pt": 24},
+            messages=[{"id": "a1", "text": "hello."}],
+        ),
+        Ack(cmd="pause", ok=True, error=None),
+        Ack(cmd="set_location", ok=False, error="bad ident"),
+        SetLocation(ident="KPAO"),
+        SetLocation(lat=37.4611, lon=-122.2061),
+        SetHotwordRadius(nm=50.0),
+        SetSquelch(threshold=0.035),
+        SetCallsign(tail="N532SL"),
+        SetLogging(enabled=True),
+        Pause(),
+        Resume(),
+        GetState(),
+    ]
+
+
+@pytest.mark.parametrize("frame", _all_frames(), ids=lambda f: f.TYPE)
+def test_frame_roundtrip(frame):
+    decoded = decode_line(encode_frame(frame))
+    assert decoded == frame
+
+
+# --------------------------------------------------------------------------
+# rejection cases
+# --------------------------------------------------------------------------
+
+
+def test_rejects_non_json():
+    with pytest.raises(ContractError, match="not valid JSON"):
+        decode_line("{oops")
+
+
+def test_rejects_non_object():
+    with pytest.raises(ContractError, match="JSON object"):
+        decode_line("[1,2,3]")
+
+
+def test_rejects_empty_line():
+    with pytest.raises(ContractError, match="empty"):
+        decode_line("   ")
+
+
+@pytest.mark.parametrize("v", [0, 2, "1", None])
+def test_rejects_wrong_contract_version(v):
+    with pytest.raises(ContractError, match="contract version"):
+        decode_line(json.dumps({"v": v, "type": "pause"}))
+
+
+def test_rejects_unknown_type():
+    with pytest.raises(ContractError, match="unknown frame type"):
+        decode_line(json.dumps({"v": CONTRACT_VERSION, "type": "fly_away"}))
+
+
+def test_rejects_missing_required_field():
+    with pytest.raises(ContractError, match="missing field 'text'"):
+        decode_line(
+            json.dumps({"v": 1, "type": "transcript.partial", "id": "x", "utc_start": "2026-12-11T12:00:00Z"})
+        )
+
+
+def test_rejects_non_bool_flag():
+    with pytest.raises(ContractError, match="must be a bool"):
+        decode_line(
+            json.dumps(
+                {
+                    "v": 1,
+                    "type": "transcript.partial",
+                    "id": "x",
+                    "utc_start": "2026-12-11T12:00:00Z",
+                    "text": "t",
+                    "is_ownship": 1,
+                }
+            )
+        )
+
+
+def test_rejects_bad_utc():
+    with pytest.raises(ContractError, match="Z' suffix"):
+        decode_line(
+            json.dumps(
+                {"v": 1, "type": "transcript.partial", "id": "x", "utc_start": "2026-12-11 12:00:00", "text": ""}
+            )
+        )
+    with pytest.raises(ContractError, match="ISO-8601"):
+        decode_line(
+            json.dumps(
+                {"v": 1, "type": "transcript.partial", "id": "x", "utc_start": "not-a-dateZ", "text": ""}
+            )
+        )
+
+
+def test_rejects_invalid_status_state():
+    with pytest.raises(ContractError, match="status.state"):
+        decode_line(json.dumps({"v": 1, "type": "status", "state": "vibing", "detail": ""}))
+
+
+def test_set_location_requires_exactly_one_form():
+    with pytest.raises(ContractError, match="exactly one of"):
+        decode_line(json.dumps({"v": 1, "type": "set_location"}))  # neither
+    with pytest.raises(ContractError, match="exactly one of"):
+        decode_line(json.dumps({"v": 1, "type": "set_location", "ident": "KPAO", "lat": 1.0, "lon": 2.0}))  # both
+
+
+def test_set_location_rejects_out_of_range_coords():
+    with pytest.raises(ContractError, match="out of range"):
+        decode_line(json.dumps({"v": 1, "type": "set_location", "lat": 999.0, "lon": 0.0}))
+
+
+def test_set_hotword_radius_rejects_nonpositive():
+    with pytest.raises(ContractError, match="> 0"):
+        decode_line(json.dumps({"v": 1, "type": "set_hotword_radius", "nm": 0}))
+
+
+def test_set_squelch_rejects_negative():
+    with pytest.raises(ContractError, match=">= 0"):
+        decode_line(json.dumps({"v": 1, "type": "set_squelch", "threshold": -0.1}))
+
+
+def test_ack_rejects_unknown_cmd():
+    with pytest.raises(ContractError, match="not a known command"):
+        decode_line(json.dumps({"v": 1, "type": "ack", "cmd": "explode", "ok": True, "error": None}))
+
+
+def test_lenient_reader_ignores_unknown_fields():
+    frame = decode_line(
+        json.dumps({"v": 1, "type": "pause", "future_field": {"anything": True}})
+    )
+    assert frame == Pause()
+
+
+def test_encoder_emits_only_contract_fields():
+    line = encode_frame(TranscriptPartial(id="x", utc_start="2026-12-11T12:00:00Z", text="t"))
+    d = json.loads(line)
+    assert set(d) == {"v", "type", "id", "utc_start", "text", "is_ownship"}
+
+
+def test_immutable_frames():
+    f = TranscriptPartial(id="x", utc_start="2026-12-11T12:00:00Z", text="t")
+    with pytest.raises(AttributeError):
+        f.text = "changed"  # type: ignore[misc]
+    assert replace(f, text="ok").text == "ok"

@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# ATCaption Pi daemon (REQUIREMENTS.md §7): ALSA capture, energy gate,
+# crispasr --server supervision, Unix-socket IPC. Standalone package on
+# purpose: it must stay dependency-light for the Pi (§12.4 — stdlib-first,
+# no torch/transformers). Reused pure-stdlib pieces of the root `atcaption`
+# package are loaded at runtime via atcaption_daemon.shared (see B10 in
+# REQUIREMENTS §14); there is deliberately NO install dependency on it.
+[project]
+name = "atcaption-daemon"
+version = "0.1.0"
+description = "ATCaption cockpit daemon: audio capture, silence gating, CrispASR server supervision, IPC (Raspberry Pi 5)"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+dependencies = []
+
+[project.scripts]
+atcaption-daemon = "atcaption_daemon.__main__:main"
+
+# uv sync installs dependency groups by default (unlike optional extras).
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/atcaption_daemon"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

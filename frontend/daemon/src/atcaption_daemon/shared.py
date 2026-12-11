@@ -1,0 +1,122 @@
+"""Reuse of the pure-stdlib modules from the shared ``atcaption`` package.
+
+The daemon reuses three pieces of ``src/atcaption`` (§7 "Why this split"):
+
+* ``atcaption.normalize.post_normalize_transcript`` — ATC digit post-normalizer
+* ``atcaption.transcribers.degeneration.guard_transcript`` /
+  ``truncate_repetition`` — repetition-loop truncation
+* ``atcaption.airports`` — airport index load / nearest-airport search
+
+These modules are pure stdlib, but the ``atcaption`` *distribution* carries
+heavy ML dependencies (torch, transformers, ...) that must never be installed
+in the Pi daemon venv (§12.4). Dependency strategy, tracked as **B10** in
+REQUIREMENTS §14:
+
+1. Try a normal ``import atcaption.*`` — in the dev checkout ``uv sync``
+   installs ``atcaption`` editable, and its core modules import without
+   pulling torch (backend imports are lazy by design).
+2. Fallback: file-based load from an explicit source directory
+   (``--atcaption-src`` CLI flag / ``ATCAPTION_SRC`` env). Production
+   ``install.sh`` places the lightweight subset at a known path and points
+   this at it; the Pi venv never installs the root distribution.
+
+Usage::
+
+    from atcaption_daemon.shared import post_normalize, guard, airports
+    text = post_normalize(raw_text)
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import sys
+from functools import lru_cache
+from pathlib import Path
+from types import ModuleType
+
+# Modules the daemon is allowed to load, mapped to their file path relative
+# to the shared package's ``src/`` directory. Deliberately narrow: adding a
+# module here is a conscious decision, not a side effect of an import.
+_SHARED_MODULES: dict[str, str] = {
+    "normalize": "atcaption/normalize.py",
+    "degeneration": "atcaption/transcribers/degeneration.py",
+    "airports": "atcaption/airports.py",
+}
+
+
+class SharedModuleError(RuntimeError):
+    """Raised when a shared module cannot be located or loaded."""
+
+
+def _default_src_dir() -> Path | None:
+    """Best-effort default location of the repo's ``src/`` directory.
+
+    Only used for the file-based fallback; layout is
+    ``<repo>/frontend/daemon/src/atcaption_daemon/`` → ``<repo>/src``.
+    """
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        candidate = parent / "src" / "atcaption"
+        if candidate.is_dir():
+            return parent / "src"
+    return None
+
+
+@lru_cache(maxsize=None)
+def _load_module(short_name: str, src_dir: str | None) -> ModuleType:
+    rel = _SHARED_MODULES[short_name]
+
+    # Strategy 1: normal import (dev checkout, or prod install of a light subset).
+    try:
+        import importlib
+
+        full = rel[: -len(".py")].replace("/", ".")
+        return importlib.import_module(full)
+    except ImportError:
+        pass
+
+    # Strategy 2: file-based load from an explicit source dir.
+    if src_dir is None:
+        raise SharedModuleError(
+            f"cannot locate shared module '{short_name}': 'import atcaption.*' "
+            "failed and no --atcaption-src / ATCAPTION_SRC was given"
+        )
+    path = Path(src_dir) / rel
+    if not path.is_file():
+        raise SharedModuleError(f"shared module file not found: {path}")
+    spec = importlib.util.spec_from_file_location(f"atcaption_shared_{short_name}", path)
+    if spec is None or spec.loader is None:
+        raise SharedModuleError(f"cannot build import spec for {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def load(short_name: str, src_dir: str | None = None) -> ModuleType:
+    """Load one shared module by short name (``normalize``/``degeneration``/``airports``).
+
+    ``src_dir`` defaults to ``$ATCAPTION_SRC`` when set.
+    """
+    if src_dir is None:
+        src_dir = os.environ.get("ATCAPTION_SRC") or _default_src_dir()
+    return _load_module(short_name, str(src_dir) if src_dir else None)
+
+
+# -- convenience accessors used by the pipeline -----------------------------
+
+
+def post_normalize(text: str, src_dir: str | None = None) -> str:
+    """``post_normalize_transcript`` from the shared package."""
+    return load("normalize", src_dir).post_normalize_transcript(text)
+
+
+def guard_transcript(text: str, src_dir: str | None = None):  # noqa: ANN202
+    """``guard_transcript`` from the shared package (degeneration guard)."""
+    return load("degeneration", src_dir).guard_transcript(text)
+
+
+def airports_module(src_dir: str | None = None) -> ModuleType:
+    """The shared ``atcaption.airports`` module (index + nearest-airport search)."""
+    return load("airports", src_dir)

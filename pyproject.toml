@@ -6,8 +6,10 @@ build-backend = "hatchling.build"
 # (this project) and the dev-only `atcaption-training` pipeline (training/).
 # Declaring training/ as a workspace member makes `uv sync` manage both, so a
 # re-sync never prunes the `atcaption-train` CLI out of .venv.
+# frontend/daemon is the Pi cockpit daemon (dependency-light by design, §12.4);
+# it is a member so one `uv sync` provisions the whole dev stack.
 [tool.uv.workspace]
-members = ["training"]
+members = ["training", "frontend/daemon"]
 
 [project]
 name = "atcaption"
