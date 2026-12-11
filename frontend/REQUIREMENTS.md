@@ -563,14 +563,14 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 | Phase | Progress | Detail |
 | --- | --- | --- |
 | P0 Foundations & toolchain | **5/5 ✅** | Flutter 3.47.9 + flutterpi_tool 0.13.0 pinned; ARM64 cross-build verified; IPC contract green on both sides; VERSION manifest; decisions recorded |
-| P1 Daemon core | **2/13** | P1.1 `AudioSource` + `FileReplaySource` ✅ · P1.2 `EnergyGate` ✅ · P1.3–P1.13 pending (next: P1.3/P1.4 server supervisor + backend) |
+| P1 Daemon core | **4/13** | P1.1 `AudioSource` + `FileReplaySource` ✅ · P1.2 `EnergyGate` ✅ · P1.3 server supervisor ✅ (live kill -9 recovery) · P1.4 server backend ✅ (live no-reload + CLI parity) · next: P1.5 hotword stack / P1.7 output pipeline |
 | P2 Harness, doctor, dev launch | 0/6 | — |
 | P3 Flutter UI | 0/10 | toolchain ready (P0.1); project scaffolded with contract + tests |
 | P4 Mac integration | 0/4 | — |
 | P5 Pi packaging | 0/7 | ARM64 bundle path already proven by P0.1 |
 | P6 Ground tests | 0/8 | needs Pi hardware |
 
-**Test totals: 77 Python (daemon) + 44 Dart (UI) — all green.**
+**Test totals: 100 Python (daemon) + 44 Dart (UI) — all green.**
 
 ### P0 — Foundations & toolchain
 
@@ -614,14 +614,34 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 > catches phoneme onsets); **frame-count deterministic** (fast-mode regression runs
 > reproduce exactly); runtime `set_threshold` (the squelch command path); `reset`
 > (pause semantics) + `flush` (end-of-stream). 14 tests incl. synthetic
-> speech/silence/blip/engine-noise scenarios. Daemon suite total: **77 tests green**.
+> speech/silence/blip/engine-noise scenarios.
+> **P1.3 ✅** — `stt/supervisor.py`: spawns `crispasr --server -m … -l en --port …`
+> (port 0 → free ephemeral), polls `/health` to ready (timing logged), watchdog
+> thread detects dead/hung child, restarts with exponential backoff (ladder resets
+> after a stable-ready window), `poke()` for immediate post-failure checks,
+> `wait_ready(since_pid=…)` for recovery synchronization, phased recovery so
+> `stop()` is never blocked by backoff/respawn, SIGTERM→SIGKILL clean shutdown,
+> `on_state_change` hook for §7.1 status events. 13 tests incl. a real SIGKILL
+> mid-session recovery. **Live-verified** (`tools/demo_server.py`): ready in
+> ~3.6 s on M5 Pro (warm Metal cache), kill -9 → automatic respawn → re-transcribe.
+> **P1.4 ✅** — `stt/server_backend.py`: `POST /inference` multipart built by hand
+> (stdlib only): WAV-wrapped gate PCM, per-request `hotwords`/`hotwords_boost`,
+> **`beam_size=1` always explicit**, `language=en`; parses `{text, segments,
+> duration, backend}`; per-request wall-clock latency hook; error mapping
+> (`InferenceError` for HTTP errors incl. the server's `{error:{message,type}}`
+> shape, `InferenceTimeout`, `ServerUnavailable` for refused/reset connections —
+> the reset case found live when the server died mid-response). 11 tests against
+> a multipart-capturing fake server. **Live-verified**: two consecutive 5.8 s clips
+> at 0.22 s → 0.13 s with identical text (**no reload between requests**), and the
+> server path matches the vendored CLI batch output on the fixture clip.
+> Daemon suite total: **100 tests green**.
 
 | ID | Status | Task | Ref | Done when |
 | --- | --- | --- | --- | --- |
 | P1.1 | ✅ | **`AudioSource` seam + `FileReplaySource`:** interface (open/start/stop, 16 kHz mono s16le frame emission); WAV ingest with resample; pacing at 1× wall-clock and `fast`/multiplier; `--source file:<path>` | §7.3, §11.2 | A test WAV streams frames at both paces through the interface; resampling verified on a non-16 kHz input |
 | P1.2 | ✅ | **Energy gate + utterance segmentation:** RMS per ~30 ms frame; threshold + min speech duration (~300–600 ms) + trailing hangover (~400 ms); pluggable `Gate` interface; emits utterance segments with UTC start; squelch threshold adjustable at runtime | §6.3 | Synthetic tests (speech + silence + engine-noise pads) open/close gates correctly; `set_squelch` changes behavior live |
-| P1.3 | 🔲 | **`crispasr --server` supervisor:** spawn child (`-m model.gguf -l en --port …`), poll `/health`, wait-ready, restart with backoff on death, request timeouts, clean shutdown; status events on state changes | §6.1 | `kill -9` on the server mid-session recovers automatically without daemon restart; ready-to-transcribe logged with timing |
-| P1.4 | 🔲 | **Server-mode transcriber backend:** `POST /inference` multipart (`file`, `hotwords`, `hotwords_boost`, `beam_size=1` **always explicit**, `language=en`); parse `{text, segments, duration}`; per-request timing hooks; replaces the per-clip CLI path inside the daemon (old backend kept for batch use only) | §6.1, §6.5 | Fixture clips transcribe via the server path matching vendored CLI batch output on spot checks; no model reload observable between requests |
+| P1.3 | ✅ | **`crispasr --server` supervisor:** spawn child (`-m model.gguf -l en --port …`), poll `/health`, wait-ready, restart with backoff on death, request timeouts, clean shutdown; status events on state changes — **done: `stt/supervisor.py`; 12 tests incl. real SIGKILL recovery; ready timing logged** | §6.1 | `kill -9` on the server mid-session recovers automatically without daemon restart; ready-to-transcribe logged with timing — **verified live (`tools/demo_server.py`)** |
+| P1.4 | ✅ | **Server-mode transcriber backend:** `POST /inference` multipart (`file`, `hotwords`, `hotwords_boost`, `beam_size=1` **always explicit**, `language=en`); parse `{text, segments, duration}`; per-request timing hooks; replaces the per-clip CLI path inside the daemon (old backend kept for batch use only) — **done: `stt/server_backend.py`; WAV-wraps gate PCM; 9 tests** | §6.1, §6.5 | Fixture clips transcribe via the server path matching vendored CLI batch output on spot checks; no model reload observable between requests — **verified live (`tools/demo_server.py`)** |
 | P1.5 | 🔲 | **Hotword stack manager:** layers — `atc_hotwords.txt`, `aircraft_airlines_hotwords.txt`, airport overlay, ownship callsign boosted (B2); rebuild on location/radius/callsign change **without interrupting in-flight inference**; new overlay applies from the next segment; assigns `hotword_overlay_id` for diagnostics | §8 | Radius change → updated hotword payload on the next `/inference` request; overlay id present in diagnostic JSONL |
 | P1.6 | 🔲 | **Airport overlay generator in the daemon:** reuse `airports.py` (`load_airport_index`, `find_airports_near`, `hotword_phrase`); nm support (B5); ident→centroid lookup + validation for the `set_location` command | §8, §4 #3 | Unit tests against `airport_coords.csv`: given ident + radius (nm), expected airports appear, Title-Cased; invalid idents rejected |
 | P1.7 | 🔲 | **Output pipeline wiring:** `guard_transcript` + `post_normalize_transcript` on finals (partials per B4); deterministic end-to-end | §6.5 | Golden test: fixture transcripts through the daemon pipeline equal the batch pipeline's output |
