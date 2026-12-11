@@ -112,9 +112,16 @@ def post_normalize(text: str, src_dir: str | None = None) -> str:
     return load("normalize", src_dir).post_normalize_transcript(text)
 
 
-def guard_transcript(text: str, src_dir: str | None = None):  # noqa: ANN202
-    """``guard_transcript`` from the shared package (degeneration guard)."""
-    return load("degeneration", src_dir).guard_transcript(text)
+def guard_transcript(
+    text: str, src_dir: str | None = None, *, duration_sec: float | None = None
+):  # noqa: ANN202
+    """``guard_transcript`` from the shared package (degeneration guard).
+
+    ``duration_sec`` enables the duration-scaled length cap (same argument
+    the batch backend passes from the WAV length). Returns
+    ``(cleaned_text, truncated)``.
+    """
+    return load("degeneration", src_dir).guard_transcript(text, duration_sec=duration_sec)
 
 
 def airports_module(src_dir: str | None = None) -> ModuleType:

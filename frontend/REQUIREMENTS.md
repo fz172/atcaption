@@ -563,14 +563,14 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 | Phase | Progress | Detail |
 | --- | --- | --- |
 | P0 Foundations & toolchain | **5/5 ✅** | Flutter 3.47.9 + flutterpi_tool 0.13.0 pinned; ARM64 cross-build verified; IPC contract green on both sides; VERSION manifest; decisions recorded |
-| P1 Daemon core | **4/13** | P1.1 `AudioSource` + `FileReplaySource` ✅ · P1.2 `EnergyGate` ✅ · P1.3 server supervisor ✅ (live kill -9 recovery) · P1.4 server backend ✅ (live no-reload + CLI parity) · next: P1.5 hotword stack / P1.7 output pipeline |
+| P1 Daemon core | **8/13** | P1.1–P1.4 ✅ (audio seam, energy gate, server supervisor, server backend) · P1.5 hotword stack ✅ · P1.6 airport overlay ✅ · P1.7 output pipeline ✅ · P1.8 settings store ✅ · next: P1.9 IPC server / P1.10 pause-resume |
 | P2 Harness, doctor, dev launch | 0/6 | — |
 | P3 Flutter UI | 0/10 | toolchain ready (P0.1); project scaffolded with contract + tests |
 | P4 Mac integration | 0/4 | — |
 | P5 Pi packaging | 0/7 | ARM64 bundle path already proven by P0.1 |
 | P6 Ground tests | 0/8 | needs Pi hardware |
 
-**Test totals: 100 Python (daemon) + 44 Dart (UI) — all green.**
+**Test totals: 142 Python (daemon) + 44 Dart (UI) — all green.**
 
 ### P0 — Foundations & toolchain
 
@@ -634,7 +634,33 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 > a multipart-capturing fake server. **Live-verified**: two consecutive 5.8 s clips
 > at 0.22 s → 0.13 s with identical text (**no reload between requests**), and the
 > server path matches the vendored CLI batch output on the fixture clip.
-> Daemon suite total: **100 tests green**.
+> **P1.5 ✅** — `hotwords/stack.py`: four-layer stack (§8 order: ATC phrases →
+> aircraft/airlines → airport overlay → ownship callsign B2), case-insensitive
+> dedup, `^N` boost suffixes stripped (server mode uses one scalar boost),
+> callsign sanitized (1–16 chars, rejected — never truncated — when malformed);
+> `update()` is idempotent on unchanged inputs (no version bump) and swaps the
+> immutable snapshot atomically, so in-flight inference keeps its stack and the
+> new overlay applies from the next segment; every stack carries `version` +
+> `overlay_id` for diagnostics. 12 tests incl. a concurrent update/read smoke.
+> **P1.6 ✅** — `hotwords/overlay.py`: nearest-airport overlay via the shared
+> `airports` module (B10 loader — logic never vendored); explicit nm→km at the
+> call site (B5, 1.852); mirrors `find_airports.py`'s default type filter
+> (heliports excluded — caught live: hospital pads were leaking into the
+> overlay); `find_by_ident` case-insensitive ident validation for `set_location`;
+> deterministic 12-hex `overlay_id` content hash. 9 tests against the real
+> 25 k-row index (KPHF/KSFO areas, tool-parity, nm conversion, id sensitivity).
+> **P1.7 ✅** — `pipeline/output.py`: B4 split — partials guard-only (no
+> mid-stream digit rewriting), finals guard(duration-capped) → post-normalize,
+> both via the shared loader; 7 golden/parity tests incl. equality with direct
+> batch-pipeline calls and pinned known outputs ("Maintain two seven zero." →
+> "maintain 270.", truncated).
+> **P1.8 ✅** — `settings/`: unified daemon-owned JSON (B1 — font size included,
+> UI reads via `get_state`); load-at-start with lenient validation (clamping,
+> strict bools, half-present coords dropped); corrupt/wrong-version file →
+> defaults + `corrupt`/`last_load_error` flags for the §9 diagnostics event;
+> atomic save tmp→fsync→`os.replace`→dir-fsync with tmp cleanup on failure;
+> 14 tests incl. rename-failure (power-loss) simulation and roundtrips.
+> Daemon suite total: **142 tests green**.
 
 | ID | Status | Task | Ref | Done when |
 | --- | --- | --- | --- | --- |
@@ -642,10 +668,10 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 | P1.2 | ✅ | **Energy gate + utterance segmentation:** RMS per ~30 ms frame; threshold + min speech duration (~300–600 ms) + trailing hangover (~400 ms); pluggable `Gate` interface; emits utterance segments with UTC start; squelch threshold adjustable at runtime | §6.3 | Synthetic tests (speech + silence + engine-noise pads) open/close gates correctly; `set_squelch` changes behavior live |
 | P1.3 | ✅ | **`crispasr --server` supervisor:** spawn child (`-m model.gguf -l en --port …`), poll `/health`, wait-ready, restart with backoff on death, request timeouts, clean shutdown; status events on state changes — **done: `stt/supervisor.py`; 12 tests incl. real SIGKILL recovery; ready timing logged** | §6.1 | `kill -9` on the server mid-session recovers automatically without daemon restart; ready-to-transcribe logged with timing — **verified live (`tools/demo_server.py`)** |
 | P1.4 | ✅ | **Server-mode transcriber backend:** `POST /inference` multipart (`file`, `hotwords`, `hotwords_boost`, `beam_size=1` **always explicit**, `language=en`); parse `{text, segments, duration}`; per-request timing hooks; replaces the per-clip CLI path inside the daemon (old backend kept for batch use only) — **done: `stt/server_backend.py`; WAV-wraps gate PCM; 9 tests** | §6.1, §6.5 | Fixture clips transcribe via the server path matching vendored CLI batch output on spot checks; no model reload observable between requests — **verified live (`tools/demo_server.py`)** |
-| P1.5 | 🔲 | **Hotword stack manager:** layers — `atc_hotwords.txt`, `aircraft_airlines_hotwords.txt`, airport overlay, ownship callsign boosted (B2); rebuild on location/radius/callsign change **without interrupting in-flight inference**; new overlay applies from the next segment; assigns `hotword_overlay_id` for diagnostics | §8 | Radius change → updated hotword payload on the next `/inference` request; overlay id present in diagnostic JSONL |
-| P1.6 | 🔲 | **Airport overlay generator in the daemon:** reuse `airports.py` (`load_airport_index`, `find_airports_near`, `hotword_phrase`); nm support (B5); ident→centroid lookup + validation for the `set_location` command | §8, §4 #3 | Unit tests against `airport_coords.csv`: given ident + radius (nm), expected airports appear, Title-Cased; invalid idents rejected |
-| P1.7 | 🔲 | **Output pipeline wiring:** `guard_transcript` + `post_normalize_transcript` on finals (partials per B4); deterministic end-to-end | §6.5 | Golden test: fixture transcripts through the daemon pipeline equal the batch pipeline's output |
-| P1.8 | 🔲 | **Settings store:** daemon-owned JSON (location, radius_nm, callsign, squelch, logging, audio device, + font size per B1); atomic writes (tmp + fsync + rename); load-at-start; corrupt file → defaults + `diagnostics` event | §7.2, §10 | SIGKILL during write leaves old-or-new file, never corrupt; settings restored at boot |
+| P1.5 | ✅ | **Hotword stack manager:** layers — `atc_hotwords.txt`, `aircraft_airlines_hotwords.txt`, airport overlay, ownship callsign boosted (B2); rebuild on location/radius/callsign change **without interrupting in-flight inference**; new overlay applies from the next segment; assigns `hotword_overlay_id` for diagnostics — **done: `hotwords/stack.py`; atomic snapshot swap; version + overlay_id on every stack** | §8 | Radius change → updated hotword payload on the next `/inference` request; overlay id present in diagnostic JSONL — **payload/ids verified (JSONL recording lands with P2)** |
+| P1.6 | ✅ | **Airport overlay generator in the daemon:** reuse `airports.py` (`load_airport_index`, `find_airports_near`, `hotword_phrase`); nm support (B5); ident→centroid lookup + validation for the `set_location` command — **done: `hotwords/overlay.py`; mirrors find_airports.py incl. heliport-excluding type filter** | §8, §4 #3 | Unit tests against `airport_coords.csv`: given ident + radius (nm), expected airports appear, Title-Cased; invalid idents rejected — **9 tests vs real index (KPHF/KSFO areas)** |
+| P1.7 | ✅ | **Output pipeline wiring:** `guard_transcript` + `post_normalize_transcript` on finals (partials per B4); deterministic end-to-end — **done: `pipeline/output.py`; B4 split (guard partials, guard+normalize finals)** | §6.5 | Golden test: fixture transcripts through the daemon pipeline equal the batch pipeline's output — **parity tests vs direct shared-module calls + pinned goldens (7 tests)** |
+| P1.8 | ✅ | **Settings store:** daemon-owned JSON (location, radius_nm, callsign, squelch, logging, audio device, + font size per B1); atomic writes (tmp + fsync + rename); load-at-start; corrupt file → defaults + `diagnostics` event — **done: `settings/`; tmp→fsync→rename→dir-fsync; corrupt/wrong-version → defaults + flag for §9 diagnostics** | §7.2, §10 | SIGKILL during write leaves old-or-new file, never corrupt; settings restored at boot — **rename-failure simulation test; roundtrip tests** |
 | P1.9 | 🔲 | **IPC server:** AF_UNIX socket (path configurable; XDG runtime dir on Pi, repo-local on Mac), JSONL frames, multiple clients, `get_state` snapshot (settings + last N messages, B8); serves the full P0.3 contract | §7.1, §10 | Python integration test: connect, receive events, issue every command, `get_state` returns buffer |
 | P1.10 | 🔲 | **Pause/resume (pause-everything):** stop capture + gate + inference; in-flight request handling per B7; `status` → `paused`; resume restores capture | §3.1, Q7 | Integration test: pause mid-transmission behaves per B7; badge/`status` events correct |
 | P1.11 | 🔲 | **Diagnostic logging (gated, default off):** WAV segments of gated speech + JSONL transcript lines `{utc_start, text_final, latency_ms, model_version, hotword_overlay_id, settings_snapshot_hash}` + event log (device errors, clipping, restarts); rolling cap ≈ 2 flight-hours / 512 MB; recording-indicator event to UI | §9 | Toggle on → capped logs appear under `/var/lib/atcaption/logs` (or configured path); toggle off → writes stop; indicator event fires |

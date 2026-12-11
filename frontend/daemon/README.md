@@ -27,7 +27,11 @@ src/atcaption_daemon/
   audio/               AudioSource seam (§7.3): base, wav_io, file_replay, gate (energy gate, §6.3)
   stt/                 supervisor.py (crispasr --server lifecycle, §6.1) +
                        server_backend.py (POST /inference client, per-request hotwords)
-tests/                 pytest suites (contract, shared loader, audio, gate, stt)
+  hotwords/            overlay.py (airport overlay generator, §8/P1.6) +
+                       stack.py (four-layer hotword stack manager, §8/P1.5)
+  pipeline/            output.py (§6.5: guard → post-normalize, B4 partial/final split)
+  settings/            unified daemon settings store (§7.2/B1: atomic JSON, corrupt→defaults)
+tests/                 pytest suites (contract, shared, audio, gate, stt, hotwords, pipeline, settings)
 tools/
   demo_replay.py       manual smoke: WAV → AudioSource → EnergyGate segmentation
   demo_server.py       manual smoke: live supervisor + backend vs the real binary
@@ -57,10 +61,10 @@ uv run --project frontend/daemon pytest
 
 ## Status
 
-P0 complete + P1.1–P1.4 done (REQUIREMENTS §15): entrypoint, shared-module
-loader, IPC contract (45 tests), audio seam + `FileReplaySource`, energy gate,
-`crispasr --server` supervisor + server-mode transcriber backend (55 more
-tests; **100 total green**). The STT path is live-verified end to end on this
-machine with `tools/demo_server.py`: spawn → ready (timing logged) → transcribe
-(per-request hotwords, `beam_size=1` explicit) → kill -9 auto-recovery → CLI
-batch parity. Next: P1.5 hotword stack manager, P1.7 output pipeline wiring.
+P0 complete + P1.1–P1.8 done (REQUIREMENTS §15): entrypoint, shared-module
+loader, IPC contract, audio seam + energy gate, `crispasr --server` supervisor
++ server-mode backend (live-verified: ready timing, no-reload latency, kill -9
+auto-recovery, CLI batch parity), four-layer hotword stack + airport overlay
+(§8), output pipeline (§6.5/B4), and the unified settings store (§7.2/B1).
+**142 tests green.** Next: P1.9 IPC server + P1.10 pause/resume — the pieces
+that make the daemon runnable end-to-end.

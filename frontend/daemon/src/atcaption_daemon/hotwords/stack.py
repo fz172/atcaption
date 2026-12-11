@@ -1,0 +1,271 @@
+"""Hotword stack manager (REQUIREMENTS §8, task P1.5).
+
+Assembles the effective per-request hotword payload from four layers (§8):
+
+1. ``config/atc_hotwords.txt`` — generic FAA/CTAF phraseology
+2. ``config/aircraft_airlines_hotwords.txt`` — aircraft types + US airlines
+3. the generated airport overlay (:mod:`atcaption_daemon.hotwords.overlay`)
+4. the ownship callsign, included as a hotword (B2)
+
+**Rebuild semantics (the P1.5 core):** ``update()`` rebuilds the overlay and
+swaps the new :class:`HotwordStack` in under a single atomic reference
+assignment. In-flight ``/inference`` requests already hold their own snapshot
+(``current()``), so a location/radius/callsign change **never interrupts
+running inference**; the new stack applies from the next segment. Regeneration
+is a local CSV query (~25 k rows, tens of ms) — no I/O beyond the static
+files at construction.
+
+Every stack carries a monotonic ``version`` and the overlay's
+``overlay_id`` for diagnostics (§8/P2: the JSONL records which stack was
+active per utterance).
+
+Boost note: the server API takes one scalar ``hotwords_boost`` per request
+(§6.1), so per-phrase ``^N`` boosts (file-format feature) are not expressible
+in server mode — the manager strips any ``^N`` suffixes from static-file
+lines and applies one request-level ``boost`` to the whole stack. The callsign
+is B2-boosted in spirit by being the *last* layer and always present; true
+per-phrase boost weighting would need a server-side change (noted in §8).
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import ModuleType
+
+from atcaption_daemon.hotwords import overlay as overlay_mod
+
+__all__ = [
+    "HotwordStack",
+    "HotwordStackManager",
+    "Location",
+]
+
+#: B5 default hotword radius (§4 #3).
+DEFAULT_RADIUS_NM = 50.0
+
+#: Request-level logit boost for the whole stack (crispasr file-format
+#: default is 2.0; §6.1 server mode applies it to every hotword).
+DEFAULT_BOOST = 2.0
+
+# Static-file defaults live in overlay.py (avoids a circular import);
+# production staging (P5) overrides them via constructor arguments.
+ATC_HOTWORDS_FILE = overlay_mod.ATC_HOTWORDS_FILE
+AIRLINES_HOTWORDS_FILE = overlay_mod.AIRLINES_HOTWORDS_FILE
+AIRPORT_INDEX_FILE = overlay_mod.AIRPORT_INDEX_FILE
+
+_BOOST_SUFFIX_RE = re.compile(r"\^\d+(?:\.\d+)?$")
+# Ownship callsign: alnum + dash + space, 1–16 chars (covers tail numbers and
+# airline callsigns like "Speedbird 123"). Over-long input is REJECTED, never
+# silently truncated — a mangled callsign is worse than none (B2).
+_CALLSIGN_MAX = 16
+_CALLSIGN_RE = re.compile(r"^[A-Z0-9][A-Z0-9\- ]{0,15}$", re.IGNORECASE)
+
+
+@dataclass(frozen=True, slots=True)
+class Location:
+    """Active location for overlay generation (§8).
+
+    ``source`` is ``"gps"`` (a valid GPS HAT fix) or ``"manual"`` (the
+    airport-code centroid the user picked). The UI shows which is active.
+    """
+
+    lat: float
+    lon: float
+    source: str = "manual"
+    ident: str | None = None
+
+    def __post_init__(self) -> None:
+        if not -90.0 <= self.lat <= 90.0:
+            raise ValueError(f"latitude out of range: {self.lat}")
+        if not -180.0 <= self.lon <= 180.0:
+            raise ValueError(f"longitude out of range: {self.lon}")
+        if self.source not in ("gps", "manual"):
+            raise ValueError(f"location source must be 'gps' or 'manual', got {self.source!r}")
+
+
+@dataclass(frozen=True, slots=True)
+class HotwordStack:
+    """An immutable snapshot of the effective hotword payload.
+
+    The pipeline snapshots this per request (``current()``) and hands
+    ``hotwords``/``boost`` to :class:`ServerTranscriber`; ``version`` and
+    ``overlay_id`` ride along into diagnostics.
+    """
+
+    hotwords: tuple[str, ...]
+    boost: float
+    version: int
+    callsign: str | None = None
+    location: Location | None = None
+    radius_nm: float = DEFAULT_RADIUS_NM
+    overlay_id: str | None = None
+    layer_counts: dict[str, int] = field(default_factory=dict)
+
+    def __bool__(self) -> bool:
+        return bool(self.hotwords)
+
+
+def _parse_hotword_file(path: Path) -> list[str]:
+    """One phrase per line; ``#`` comments and blanks skipped; ``^N`` stripped."""
+    phrases: list[str] = []
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return phrases
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        s = _BOOST_SUFFIX_RE.sub("", s).strip()
+        if s:
+            phrases.append(s)
+    return phrases
+
+
+def _sanitize_callsign(raw: str | None) -> str | None:
+    """Normalize user-entered ownship callsign; None when unusable (B2)."""
+    if not raw:
+        return None
+    s = " ".join(raw.split()).upper()
+    if not s or len(s) > _CALLSIGN_MAX or not _CALLSIGN_RE.match(s):
+        return None
+    return s
+
+
+def _dedup(phrases: list[str]) -> list[str]:
+    """Case-insensitive dedup, first occurrence wins, order preserved."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for p in phrases:
+        key = p.casefold()
+        if key not in seen:
+            seen.add(key)
+            out.append(p)
+    return out
+
+
+class HotwordStackManager:
+    """Thread-safe owner of the current :class:`HotwordStack` (§8).
+
+    Construction loads the two static files and the airport index once.
+    ``update()`` is the only mutator; ``current()`` is the only reader the
+    pipeline needs. The swap is a single attribute assignment under a lock —
+    concurrent readers always see a complete, consistent stack.
+    """
+
+    def __init__(
+        self,
+        *,
+        atc_file: Path = ATC_HOTWORDS_FILE,
+        airlines_file: Path = AIRLINES_HOTWORDS_FILE,
+        index_file: Path = AIRPORT_INDEX_FILE,
+        boost: float = DEFAULT_BOOST,
+        top_k: int = overlay_mod.DEFAULT_TOP_K,
+        src_dir: str | None = None,
+        airports_mod: ModuleType | None = None,
+        load_index: bool = True,
+    ) -> None:
+        self._atc = _parse_hotword_file(atc_file)
+        self._airlines = _parse_hotword_file(airlines_file)
+        self._mod = airports_mod if airports_mod is not None else overlay_mod.find_airports_module(src_dir)
+        self._records: list = []
+        if load_index:
+            if not index_file.is_file():
+                raise FileNotFoundError(
+                    f"airport index not found: {index_file} (run frontend/tools/build_airport_index.py)"
+                )
+            self._records = self._mod.load_airport_index(index_file)
+        self._boost = float(boost)
+        self._top_k = int(top_k)
+
+        self._lock = threading.RLock()
+        self._stack = self._build(1, None, DEFAULT_RADIUS_NM, None)
+        self._key: tuple | None = None  # (location, radius, callsign) of the current stack
+
+    # -- public API --------------------------------------------------------------
+
+    def current(self) -> HotwordStack:
+        """The stack snapshot for the next request (atomic reference read)."""
+        with self._lock:
+            return self._stack
+
+    def update(
+        self,
+        *,
+        location: Location | None = None,
+        radius_nm: float = DEFAULT_RADIUS_NM,
+        callsign: str | None = None,
+    ) -> HotwordStack:
+        """Rebuild on location/radius/callsign change; no-op when unchanged.
+
+        Returns the (possibly new) stack. Safe to call from the IPC command
+        thread while inference runs: the swap never blocks or invalidates
+        in-flight requests (§8 "must not interrupt in-flight inference").
+        """
+        key = (
+            None if location is None else (location.lat, location.lon, location.source, location.ident),
+            float(radius_nm),
+            _sanitize_callsign(callsign),
+        )
+        with self._lock:
+            if key == self._key:
+                return self._stack  # idempotent: no version bump, no rebuild
+            self._stack = self._build(self._stack.version + 1, location, radius_nm, key[2])
+            self._key = key
+            return self._stack
+
+    @property
+    def version(self) -> int:
+        with self._lock:
+            return self._stack.version
+
+    # -- internals -----------------------------------------------------------------
+
+    def _build(
+        self, version: int, location: Location | None, radius_nm: float, callsign: str | None
+    ) -> HotwordStack:
+        # Caller holds self._lock (RLock); no acquisition here.
+        phrases: list[str] = []
+        layers: dict[str, int] = {}
+
+        # Layer 1+2: static files (§8 order).
+        phrases.extend(self._atc)
+        layers["atc"] = len(self._atc)
+        phrases.extend(self._airlines)
+        layers["airlines"] = len(self._airlines)
+
+        # Layer 3: airport overlay (only when a location is active).
+        overlay_id: str | None = None
+        if location is not None and self._records:
+            ov = overlay_mod.generate_overlay(
+                self._mod,
+                self._records,
+                lat=location.lat,
+                lon=location.lon,
+                radius_nm=radius_nm,
+                top_k=self._top_k,
+            )
+            phrases.extend(ov.phrases)
+            overlay_id = ov.overlay_id
+            layers["overlay"] = len(ov.phrases)
+
+        # Layer 4: ownship callsign (B2 — always present when set).
+        if callsign:
+            phrases.append(callsign)
+            layers["callsign"] = 1
+
+        deduped = _dedup(phrases)
+        layers["total"] = len(deduped)
+        return HotwordStack(
+            hotwords=tuple(deduped),
+            boost=self._boost,
+            version=version,
+            callsign=callsign,
+            location=location,
+            radius_nm=float(radius_nm),
+            overlay_id=overlay_id,
+            layer_counts=layers,
+        )
