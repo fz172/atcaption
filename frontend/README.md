@@ -4,6 +4,10 @@ This directory will hold the **production runtime** that runs on the Raspberry P
 5: the live cockpit pipeline that turns headset-tap audio into highlighted ATC
 transcripts. It is the next build stage (PRD Milestone 1–2).
 
+> **Requirements:** see [REQUIREMENTS.md](REQUIREMENTS.md) for the Pi frontend
+> requirements (Flutter UI + daemon architecture, settings, audio, diagnostics).
+> It resolves the PRD's UI-framework open decision in favor of Flutter.
+
 It is deliberately separate from `training/` (dev-time model tuning) and depends
 only on the **shared** `src/atcaption` package + `config/` + the final model in
 `releases/model/`.
@@ -17,7 +21,7 @@ Headset tap -> USB audio (16 kHz mono)
    -> degeneration guard (repetition-loop truncation)
    -> post-normalize (ATC digits, idempotent)
    -> regex highlighter (tail numbers, altitudes, runways, squawks, freqs)
-   -> kiosk UI (PyQt6 / Chromium)
+   -> kiosk UI (Flutter, see REQUIREMENTS.md)
 ```
 
 ## What it reuses from the shared package

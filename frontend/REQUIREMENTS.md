@@ -1,0 +1,719 @@
+# ATCaption Raspberry Pi Frontend — Requirements Document
+
+**Project:** ATCaption — Cockpit Live ATC Radio Transcriber
+**Scope:** Production frontend running on the Raspberry Pi 5 (Flutter UI + local STT service integration)
+**Status:** Draft v6 — all decisions resolved 2026-12-11 (see §14); flutter-pi runtime adopted; CrispASR server mode verified as the warm-model residency mechanism (Q11); dev-machine emulation + one-command Pi deployment specified; detailed implementation task list added (§15); ready for build kickoff
+**Related Docs:** [../PRD.md](../PRD.md) | [README.md](README.md) | UI mock: [ui/sample_code.dart](ui/sample_code.dart)
+**Last Updated:** 2026-12-11
+
+---
+
+## 1. Overview & Goals
+
+ATCaption transcribes live US FAA ATC radio audio in the cockpit, 100% offline, and
+presents glanceable, high-contrast captions with critical clearance values and the
+ownship callsign highlighted.
+
+The desktop PoC is complete (Cohere Nano v7 LoRA, GGUF `q8_0`, validated via CrispASR —
+see PRD §4.3.1). This document covers the **Raspberry Pi production frontend**:
+
+1. A **Flutter** application that renders the live transcript and hosts all user settings.
+   Flutter is chosen so the team develops on macOS and deploys to the Raspberry Pi
+   (Linux ARM64) from one codebase. This **resolves the PRD §7 open decision #4**
+   (PyQt6 vs. Chromium kiosk) in favor of Flutter.
+2. Integration with the existing STT stack (`src/atcaption` shared package +
+   CrispASR runtime + hotword biasing) running locally on the Pi.
+
+### Goals
+- Real-time transcript displayed front and center, readable at a glance in a cockpit.
+- All operational settings adjustable from the cockpit screen (no keyboard required).
+- Near-real-time transcription with the model kept warm in memory.
+- Robust kiosk behavior: autostart, offline, survives restarts and power interruptions.
+
+### Non-Goals (current milestone)
+- LLM-based flight-strip parsing (PRD Milestone 4).
+- TX/RX (pilot vs. controller) speaker separation; ATIS/AWOS weather cards.
+- Multi-radio (COM1/COM2) monitoring — single monitored radio assumed.
+- OTA model/app update mechanism (manual deploys for now).
+
+---
+
+## 2. Platform & Deployment
+
+| Item | Requirement |
+| --- | --- |
+| Target hardware | Raspberry Pi 5 (8 GB), Raspberry Pi OS 64-bit (Debian-based, ARM64) |
+| Target display | **Landscape 5–7 inch cockpit screen (hard constraint, added 2026-12-11).** Primary: Waveshare 7" DSI capacitive touch (PRD §3.4); layout must also fit 5" panels (~800×480 / 1024×600) up to 7" 1280×800. Portrait not supported. See §3.5 |
+| UI framework | **Flutter**, single codebase for Mac development and Pi deployment |
+| Pi runtime | **flutter-pi** ([ardera/flutter-pi](https://github.com/ardera/flutter-pi)) + `flutterpi_tool` — **adopted 2026-12-11**. Lightweight Flutter embedder rendering directly via DRM/KMS: no X11/Wayland/desktop on the Pi (boot to console). Pin the Flutter SDK to a version `flutterpi_tool` supports; do not chase latest stable blindly |
+| Plugin policy | **No pub.dev plugins with native code** — flutter-pi only supports embedder-implemented plugins (audioplayers 5, gstreamer video, sentry, ardera's gpio/serial packages). The app stays plugin-free: IPC via `dart:io` Unix sockets, settings via `dart:io` JSON files, no audio in the UI (the daemon owns ALSA) |
+| Development host | macOS (Apple Silicon) — iterate on UI with mock data, deploy to Pi for real audio |
+| Build & deploy | **Decided (2026-12-11, supersedes the earlier "build on the Pi" option):** build on macOS with `flutterpi_tool` (`flutterpi_tool devices add pi@host`, then `flutterpi_tool run -d pi` / `build --release`) — it produces the ARM64 bundle + AOT snapshot and deploys over SSH. The flutter-pi runtime binary is installed on the Pi once (prebuilt aarch64 release artifact for Bookworm+ — current Raspberry Pi OS — or compiled from source on the Pi) |
+| Kiosk mode | Fullscreen, no window decorations, autostart at boot (systemd service launching `flutter-pi --release <bundle>`), screen blanking/suspension disabled (incl. DPMS), touch-only interaction (no keyboard/mouse assumed) |
+| Network | **None required at runtime.** 100% offline operation (PRD core constraint). Network only used for deploys and (optionally) airport-index refreshes done on a dev machine |
+| Power | Cockpit 5V/5A USB-C PD (PRD §3.1); app must tolerate abrupt power loss (no unsynced critical state; see §10) |
+
+---
+
+## 3. UI Requirements
+
+The visual design is fixed by the mock in [ui/sample_code.dart](ui/sample_code.dart).
+The production app implements the same layout with real data instead of the simulation.
+
+### 3.1 Main cockpit screen (single screen, no navigation)
+
+**Top header (fixed, 68 px in mock):**
+- App identity: "ATCaption by fanfly.dev" + placeholder logo emblem.
+- Status line: `TAIL: <callsign> • COM1 MONITOR`.
+- **RX state badge**: `RX LIVE` (green) when capturing/transcribing, `PAUSED` (amber) when paused.
+- **Settings button** — opens the settings sheet (§4).
+
+**Center — transcript feed (the core of the app):**
+- Reverse-chronological… actually chronological top-to-bottom feed of transmission cards,
+  auto-scrolling to the newest message; user can scroll back freely.
+- Each message card shows:
+  - UTC timestamp (`HH:MM:SSZ`, monospace).
+  - Ownship/callsign badge when the transmission involves the own tail number.
+  - `LIVE STREAM` indicator on the message currently being transcribed (partial result).
+  - Message body with **rich-text entity highlighting** (see §3.2).
+- Feed must stay smooth while partial transcripts update mid-transmission.
+
+**Bottom bar (fixed, 84 px in mock):**
+- Oversized **PAUSE / UNPAUSE TRANSCRIPTION** button (glove-friendly, full-width).
+  **Pause semantics (decided 2026-12-11): pause everything** — audio capture and
+  inference both stop; the RX badge flips to `PAUSED`; transmissions received while
+  paused are not captured.
+- **LATEST** button — jump/scroll to the newest message.
+
+### 3.2 Entity highlighting
+
+Two layers (mirrors PRD §2.3 MVP):
+
+1. **Upstream (daemon):** transcripts pass through the deterministic post-normalizer
+   (digits: `270`, `29.92`, `135.15`) and the degeneration guard before reaching the UI.
+2. **In-UI (Flutter):** regex highlighting of high-priority tokens, per the mock's
+   `_buildRichTranscriptText`:
+   - Ownship callsign / tail number → alert accent color (amber / night-red).
+   - `Runway 32L`, `heading 210`, `squawk 4521`, `altimeter 30.12`,
+     frequencies (`127.15`), altitudes (`5,500` / `6500`) → primary accent (sky blue / night-red).
+
+### 3.3 Visual design tokens (from mock — keep)
+
+| Token | Value |
+| --- | --- |
+| Background | `#0A0E17` |
+| Surface / bars | `#131A26` |
+| Card | `#121824` (alert card `#162133`) |
+| Borders | `#263244` / `#222D3D` |
+| Primary accent | `#38BDF8` (sky) |
+| Alert accent | `#F59E0B` (amber) |
+| Live/RX green | `#10B981` |
+| Night-mode accents | primary → `#EF4444`, alert → `#F87171` |
+| Text | `#F8FAFC`, muted `#94A3B8` |
+| Font | Roboto, transcript body 18–34 pt (configurable) |
+
+Dark theme always. (The mock's Night/NVG red-accent recoloring — `#EF4444` / `#F87171`
+accents — is reserved for a future milestone; out of scope per §4.)
+
+### 3.4 Ergonomics & accessibility
+
+- All touch targets ≥ 48 px; primary controls oversized for gloved, turbulent-cockpit use.
+- High contrast (500+ nit display assumed, PRD §3.4); font size user-adjustable up to 34 pt.
+- No text input required for normal operation (airport-code entry is the one exception;
+  on-screen keyboard acceptable there).
+- UI must remain responsive (no jank) while partial transcripts stream in.
+
+### 3.5 Constrained landscape layout (5–7 inch) — hard requirement
+
+- **Orientation:** landscape only; lock the app to landscape (no portrait support).
+- **Worst-case budget:** the layout must fully work at **5" / 800×480** and scale up
+  cleanly to 7" / 1280×800. Fixed chrome in the mock (68 px header + 84 px footer)
+  leaves ~330 px for the feed at 480 px height — acceptable, but header/footer heights
+  may be compacted on short viewports; the constraint is: all controls reachable,
+  transcript feed remains the dominant element ("front and center").
+- No hard-coded large-screen assumptions: use responsive layout (e.g., compact mode
+  when `MediaQuery` height < ~500 px); the settings bottom sheet must scroll on short
+  screens.
+- Touch targets ≥ 48 px must still fit: verify the bottom bar (pause + LATEST) within
+  800 px width and the settings button within the header at 5".
+- **Device pixel ratio must not be assumed to be 1.0:** embedders derive DPR from the
+  panel's physical size (a 7" 1280×800 DSI panel yields DPR ≈ 2.24 — see flutter-pi
+  issue #495, fixed via a pixel-ratio override). Verify text/spacing at both panel
+  sizes; use the embedder's pixel-ratio/dimensions override when tuning.
+
+---
+
+## 4. Settings Requirements
+
+Settings are opened from the header button (mock: bottom-sheet modal) and persist across
+reboots. **Scope decision (2026-12-11): the six settings below** — the four requested,
+plus ownship callsign and the gate squelch threshold. The mock's display dimmer,
+night/NVG red-accent mode, and auto-scroll toggle are **out of scope** for this
+milestone; auto-scroll remains as default feed behavior without a user-facing toggle.
+
+| # | Setting | Control | Default / Range | Notes |
+| --- | --- | --- | --- | --- |
+| 1 | **Transcript font size** | Slider | 24 pt default; 18–34 pt, 8 steps (mock) | Applied live to the feed |
+| 2 | **Current location** | Text input: airport identifier (ICAO, e.g. `KPAO`, `SQL`) | none | **GPS HAT planned** (NMEA over UART): a valid GPS fix is authoritative; manual airport code is the fallback for aircraft without GPS (decided 2026-12-11). Drives the airport hotword overlay (§8). Validated against the airport index; invalid codes rejected with inline error |
+| 3 | **Airport hotword radius** | Slider or numeric input | **50 nm default**; suggested range 10–200 nm | Radius for selecting nearby airports into the hotword overlay (§8). Note: existing `find_airports.py` takes km/statute-mi — nm support to be added or converted (1 nm = 1.852 km) |
+| 4 | **Save audio/transcript for diagnosis** | Toggle | **Off** | When on, daemon writes audio segments + transcripts per §9. Off by default (SD wear + privacy) |
+| 5 | **Ownship callsign** | Text input (mock) | e.g. `N532SL` | Drives ownship highlighting/badges and a boosted hotword; confirmed in scope |
+| 6 | **Gate squelch (threshold)** | Slider | Default tuned during hardware calibration; range fixed at implementation | User-adjustable silence-gate threshold (§6.3) — raises the bar for "is this speech?" when engine noise would otherwise keep the gate open. Nice-to-have: a "calibrate" action that samples ~5 s of ambient noise and sets the threshold above it |
+
+**Out of scope this milestone** (present in the mock, deliberately excluded): display
+dimmer, night/NVG red-accent mode, auto-scroll toggle.
+
+**Behavior requirements:**
+- Changes to font size apply instantly, UI-only.
+- Changes to location, hotword radius, callsign, or squelch threshold must propagate
+  to the STT daemon (hotword overlay rebuild / highlight rules / gate tuning) — see
+  §7 command contract.
+- All settings persist on disk and are restored at boot.
+
+---
+
+## 5. Audio Input
+
+| Item | Requirement |
+| --- | --- |
+| Source | Cockpit intercom / headset-tap output (line level), via the passive aviation tap chain in PRD §3.3 |
+| Capture format | **16 kHz, mono, 16-bit PCM** — identical to the training dataset spec (PRD §4.4); no resampling in the pipeline |
+| Hardware options | **Support both (decided 2026-12-11):** (a) USB sound card (PRD plan: StarTech USB stereo adapter) or (b) an audio HAT with ADC codec (e.g., HiFiBerry DAC+ ADC Pro class). Requirements stay hardware-agnostic via the configurable ALSA capture device. ⚠️ Note: the Raspberry Pi 5's 3.5 mm jack is **output-only**, and a plain "DAC HAT" is also output-only — capture requires a USB sound card or an HAT with an ADC |
+| Device selection | ALSA capture device must be configurable (card/name), with a sane default and a device-picker in settings/diagnostics if multiple cards are present |
+| Levels | Expect line-level (not mic-level) input from the intercom; input gain adjustable; clipping protection flagged in diagnostics |
+| Continuity | Capture runs continuously while not paused; dropouts/gaps logged as diagnostics events |
+
+---
+
+## 6. Streaming & Inference Requirements
+
+### 6.1 Model residency
+- The STT model (**Cohere Transcribe 2 Nano v7 LoRA, GGUF `q8_0`, ~481 MB file,
+  ~0.7 GB resident**) is **loaded once at daemon start and kept in memory for the
+  lifetime of the process** — no unload/reload, no per-message model load.
+- Target: daemon ready to transcribe within ~5 s of boot (measure on hardware).
+- ✅ **Residency mechanism resolved (verified 2026-12-11, §14 Q11): CrispASR server
+  mode.** The daemon supervises `crispasr --server -m model.gguf` as a child
+  process; the model loads once at server start and stays resident. The daemon
+  POSTs each gated clip to `POST /inference` (multipart: `file`, `hotwords`,
+  `hotwords_boost`, `beam_size=1`, `language=en`). Verified live with the vendored
+  v0.8.58 binary + v7 model: `/health` OK (`backend: cohere_v2`), three consecutive
+  5.8 s-clip requests at 0.085 s → 0.068 s → 0.066 s (M5 Pro Metal) — **no reload
+  between requests**. Per-request hotwords confirmed in server source (both
+  endpoints parse `hotwords`/`hotwords_boost`); `cohere_v2` biasing is trie-based
+  (`src/cohere_v2_hotwords.h`). `beam_size=1` is sent **explicitly** on every
+  request — hotwords are ignored under beam search.
+- The current `CrispAsrTranscriber` (subprocess CLI per clip → model reload per
+  utterance) is **replaced** by a server-mode backend in the daemon; the old
+  per-clip path remains only as a fallback for one-off batch use outside the
+  daemon.
+- The binary also exposes `--stream` (raw s16le PCM on stdin) / `--mic` / `--live`;
+  not used — the daemon owns capture + energy-gate chunking, and per-request
+  hotwords avoid a server restart whenever the hotword set changes (location or
+  radius update).
+
+### 6.2 "Streaming" model
+- True token-level streaming is not required. Audio is fed to the transcriber as a
+  **continuous stream that is chunked into short segments (a few seconds)**; the
+  CrispASR/Cohere runtime chunks internally (up to ~35 s) and decodes greedily.
+- **Partial results** are surfaced to the UI as soon as a chunk decodes (the message
+  shows the `LIVE STREAM` state and updates in place); the message is **finalized**
+  at end-of-transmission (silence gap) with its UTC start time.
+
+### 6.3 Silence gating — do not infer during silence
+- Inference must not run on sustained silence (power saving + avoiding hallucinations
+  on noise).
+- **Proposed mechanism — energy gate:** measure short-window loudness (RMS per ~30 ms
+  frame) and only feed audio to the model when it exceeds a calibrated threshold for a
+  minimum speech duration (~300–600 ms); keep feeding through a trailing hangover
+  (~400 ms of silence), then close and finalize the utterance. It is a threshold check,
+  not a neural model: negligible CPU cost, and because it only *skips feeding* during
+  silence (never cuts or reshapes speech audio), it carries no WER risk. Caveat: it
+  cannot distinguish engine noise from speech, so the threshold must be calibrated for
+  the cockpit noise floor; sustained high noise keeps inference running (same as today).
+- **Decision (2026-12-11): energy gate.** The threshold is **user-adjustable via a
+  "squelch" setting** (§4 #6) so the pilot can raise the bar when engine noise would
+  otherwise keep the gate open. The gating implementation stays pluggable; Silero VAD
+  is not pursued (measured worse on this stack, PRD §2.1) unless a hardware A/B says
+  otherwise.
+
+### 6.4 Latency targets
+| Metric | Target |
+| --- | --- |
+| Final transcript after end of a 5 s transmission | ≤ ~4 s on Pi 5 CPU (projected 2–4 s per 5 s clip, PRD §4.3.1 — **unverified on hardware**) |
+| Partial transcript update cadence | As chunks decode; perceived lag < ~2 s behind speech |
+| UI event → display latency | < 100 ms |
+
+### 6.5 Output pipeline (unchanged from PRD)
+CrispASR greedy decode (required for hotword biasing) → degeneration guard
+(repetition-loop truncation, default-on) → post-normalize (ATC digits, idempotent) →
+regex highlighter → UI.
+
+---
+
+## 7. System Architecture
+
+Two cooperating processes on the Pi. The Flutter app is a **thin client**; it never
+touches audio or the model directly.
+
+```mermaid
+flowchart LR
+    A["Headset tap -> USB audio / ADC HAT<br/>(16 kHz mono ALSA)"] --> B["atcaption-daemon (Python, systemd)"]
+    A2["WAV file(s) — dev harness<br/>(--source file, paced replay)"] -.-> B
+    B --> C["Energy gate / silence skip"]
+    C --> D["crispasr --server (child process)<br/>Cohere Nano v7 q8_0 loaded once, warm in RAM<br/>POST /inference per gated clip + per-request hotwords"]
+    D --> E["Degeneration guard + post-normalize"]
+    E -->|"Unix socket IPC<br/>transcript / status events"| F["atcaption-ui (Flutter)"]
+    GPS["Location source<br/>GPS (if present) or airport code"] -.-> B
+    HW["config/atc_hotwords.txt<br/>config/aircraft_airlines_hotwords.txt<br/>+ airport overlay (find_airports logic)"] -.-> D
+    F -->|"commands: set_location, set_radius,<br/>set_logging, pause/resume, set_callsign"| B
+    B -->|"diagnostic audio + transcripts"| G["/var/lib/atcaption/logs (rotating)"]
+```
+
+| Component | Responsibility |
+| --- | --- |
+| **atcaption-daemon** | Owns ALSA capture, silence gating, CrispASR inference, hotword-overlay management, diagnostic logging, settings persistence. Supervises `crispasr --server` as a child process (model loaded once, §6.1) and POSTs gated clips to it. Runs as a systemd service, auto-restarts on crash. Reuses the existing `src/atcaption` shared package (degeneration guard, `post_normalize_transcript`, `atcaption.airports`); the per-clip CLI backend is replaced by the server-mode backend. |
+| **atcaption-ui (Flutter)** | Renders transcript feed + settings; subscribes to daemon events; sends commands; persists UI-only prefs. Reconnects automatically if the daemon restarts. |
+
+**Why this split:** the model must stay warm regardless of UI restarts/updates; audio
+capture must not depend on the UI process lifetime; the STT stack is already Python —
+the daemon reuses the shared package's normalizer/guard/airport logic and swaps only
+the transcriber backend to server mode (§6.1).
+
+### 7.1 IPC contract — **finalized 2026-12-11**
+Transport: **Unix domain socket**, newline-delimited JSON (simplest; gRPC optional later). Implemented with pure `dart:io` on both sides — no native plugins, per the §2 plugin policy.
+
+**Single source of truth:** [`ipc/contract.json`](ipc/contract.json) (frame definitions + golden samples). Implementations: `daemon/src/atcaption_daemon/ipc/contract.py` (45 tests green) and `app/lib/ipc/contract.dart` (mirror test suite; runs once the Flutter SDK is installed). Wire conventions: envelope `{"v": 1, "type": …}`; event/command type spaces disjoint; **encoders omit null-valued fields** (missing optional field = null); decoders ignore unknown fields; strict `bool` (never 0/1); `utc_start` is ISO-8601 UTC with `Z`.
+
+**Events (daemon → UI):**
+| Event | Payload | Purpose |
+| --- | --- | --- |
+| `transcript.partial` | `{id, utc_start, text, is_ownship}` | In-progress text for the current transmission (updates in place) |
+| `transcript.final` | `{id, utc_start, text, is_ownship, latency_ms}` | Finalized message card |
+| `status` | `{state: listening\|transcribing\|paused\|error, detail}` | RX LIVE / PAUSED badge, error surfacing |
+| `diagnostics` | `{level, msg}` | Optional: device errors, clipping warnings |
+| `state` | `{rx, version, settings, messages}` | Snapshot for UI (re)connect: effective settings + recent message buffer (§10) — reply to `get_state`, also pushed on reconnect |
+| `ack` | `{cmd, ok, error}` | Command acceptance confirmation (error set when `ok: false`) |
+
+**Commands (UI → daemon):**
+| Command | Payload | Effect |
+| --- | --- | --- |
+| `set_location` | `{ident}` or `{lat, lon}` | Rebuild airport overlay (§8); validate ident against index |
+| `set_hotword_radius` | `{nm}` | Rebuild airport overlay |
+| `set_squelch` | `{threshold}` | Adjust the silence-gate threshold (§6.3) |
+| `set_callsign` | `{tail}` | Update ownship highlight rules |
+| `set_logging` | `{enabled}` | Start/stop diagnostic capture (§9) |
+| `pause` / `resume` | — | Stop/resume capture **and** inference (pause-everything, §3.1) |
+| `get_state` | — | Snapshot for UI reconnect (current settings, recent messages buffer) |
+
+### 7.2 Shared settings store
+Daemon owns a settings file (JSON, e.g. `/var/lib/atcaption/settings.json` or XDG config
+path) holding: location, radius, callsign, squelch threshold, logging toggle, audio
+device. UI-only prefs (font size) live in a small JSON file written with `dart:io` —
+**not** `shared_preferences` (a native plugin unsupported by flutter-pi, §2 plugin
+policy) — or are unified into the daemon's settings file; decide during build. Writes
+are atomic; the app must tolerate power loss between writes.
+
+### 7.3 Audio source abstraction (enables full-pipeline emulation)
+
+The **only** platform-specific component in the daemon is audio capture. Everything
+downstream (energy gate → segmentation → transcriber → degeneration guard →
+post-normalize → IPC events) is identical between production and development. Define
+one `AudioSource` interface with two implementations:
+
+| Implementation | Platform | Behavior |
+| --- | --- | --- |
+| `AlsaLiveSource` | Raspberry Pi (production) | Continuous 16 kHz mono capture from the configured ALSA device (§5) |
+| `FileReplaySource` | Any (dev / test / CI) | Reads WAV file(s), resamples to 16 kHz mono if needed, emits frames at a configurable pace (§11.2) |
+
+The daemon selects the source by CLI flag/config (`--source alsa` vs.
+`--source file:<path>`). This single seam is what makes dev-machine emulation (§11)
+and the regression harness possible without touching pipeline code.
+
+---
+
+## 8. Location & Airport Hotwords
+
+- **Location source (decided 2026-12-11):** a **GPS HAT** is planned (NMEA sentences
+  over the Pi's UART). When a valid fix exists, its lat/lon drive the overlay;
+  otherwise — or when the user overrides — the manually entered airport code's centroid
+  is used. The app must work fully with **no GPS hardware installed**. The UI should
+  indicate the active location source (GPS fix vs. manual airport code).
+- **Index:** `config/airport_coords.csv` — public-domain OurAirports, active US
+  airports with derived spoken names (~25 k rows; heliports excluded by default),
+  built/refreshed by `frontend/tools/build_airport_index.py` on a dev machine and
+  shipped with the app (refresh is a maintenance task, not a runtime one).
+- **Overlay generation:** given the current location (GPS fix or airport-code centroid)
+  and the **hotword radius (default 50 nm)**, select the K nearest airports and emit
+  Title-Cased spoken names as a CrispASR hotword file with per-phrase boost — exactly
+  the logic of `frontend/tools/find_airports.py` (+ `src/atcaption.airports`).
+- **Triggers to regenerate:** location change, radius change, GPS fix update.
+  Regeneration is fast (local CSV query) and must not interrupt in-flight inference;
+  the new overlay applies from the next decoded segment.
+- **Effective hotword stack at inference:**
+  1. `config/atc_hotwords.txt` (generic FAA/CTAF phraseology),
+  2. `config/aircraft_airlines_hotwords.txt` (~90 types + US airline callsigns),
+  3. generated airport overlay,
+  4. ownship callsign (added as a boosted hotword — confirm, PRD §2.2).
+- **Location display:** header shows the active tail + monitored radio; optionally the
+  active airport/location source (GPS vs. manual) in a diagnostics corner — decide later.
+
+---
+
+## 9. Diagnostic Logging (toggle-gated, default OFF)
+
+When enabled, the daemon records for post-flight diagnosis:
+
+| Item | Requirement |
+| --- | --- |
+| Audio | WAV segments (16 kHz mono) of every detected transmission (gated speech, not raw silence) |
+| Transcript | JSONL: `{utc_start, text_final, latency_ms, model_version, hotword_overlay_id, settings_snapshot_hash}` per message |
+| Events | Device open/close errors, clipping/level warnings, daemon restarts |
+| Location | `/var/lib/atcaption/logs/` on the SD card (path configurable); **rolling cap (decided 2026-12-11):** keep roughly the last 2 flight-hours or 512 MB, whichever comes first, to bound SD wear |
+| Export | Copy off via USB stick from a diagnostics screen or shell; no network upload (offline constraint) |
+| Privacy | Recording is clearly indicated in the UI while active (small indicator near the RX badge) |
+
+---
+
+## 10. Non-Functional Requirements
+
+| Area | Requirement |
+| --- | --- |
+| Boot | Full system (daemon + UI) usable within ~30 s of Pi power-on; model warm within ~5 s of daemon start (targets to verify on hardware) |
+| Reliability | systemd auto-restart for daemon and UI; UI reconnects to daemon without user action; transcript buffer survives UI restart (daemon keeps last N messages for `get_state`) |
+| Power loss | No corruption of settings/log files (atomic writes; journaling FS); device must not require manual intervention after abrupt power-off |
+| Memory | Model ~0.7 GB + daemon ~0.3 GB + Flutter UI ~0.3 GB — comfortable within 8 GB; no swap thrash |
+| Thermal | Runs with Pi 5 Active Cooler; sustained inference load must not throttle (monitor in ground test, PRD Milestone 2) |
+| Offline | Zero network dependency at runtime |
+| Performance | UI ≥ 30 fps while streaming partials; transcript feed handles long sessions (message list capped/paged, e.g., keep last 200 messages in memory) |
+
+---
+
+## 11. Dev-Machine Emulation & Test Harness
+
+**Requirement (added 2026-12-11):** the **entire pipeline must run on the development
+machine (macOS)** with the only exception being how audio enters the pipeline. A test
+harness feeds audio files into the pipeline as if they were streamed in real time.
+
+### 11.1 What runs where
+
+| Pipeline stage | Production (Pi 5) | Dev machine (macOS) |
+| --- | --- | --- |
+| Audio source | ALSA live capture (§5) | **File-replay harness** (§11.2) — the only substituted component |
+| Energy gate, segmentation, daemon orchestration | same code | same code |
+| CrispASR inference | Linux ARM64 CPU build | macOS Metal build (vendored `models/crispasr/crispasr`) — **same GGUF weights** |
+| Degeneration guard + post-normalize | same code | same code |
+| IPC + Flutter UI | flutter-pi kiosk | `flutter run -d macos`, same Unix-socket IPC contract (§7.1) |
+
+**Parity rule:** the same daemon code, config files, hotword stack, airport index,
+model weights (`releases/model/model-q8_0.gguf`), and IPC contract run on both
+platforms. Only three things differ: the audio source implementation (§7.3), the
+crispasr binary build (Metal vs. ARM64 CPU), and the thread-count setting.
+
+### 11.2 Test harness (`atcaption-harness`)
+
+- **Input:** one or more WAV files (16 kHz mono preferred; other formats resampled at
+  ingest), or a directory/playlist to simulate a continuous "flight" session. The
+  existing benchmark corpora (`releases/atc_lora_dataset_v7/test/*.wav` and friends)
+  are immediate test material.
+- **Real-time pacing:** by default frames are emitted at 1× wall-clock pace so the
+  energy gate, hangover timing, and per-utterance latency behave exactly as in
+  production. `--pacing fast` (or a multiplier) runs as fast as the machine allows for
+  batch regression runs.
+- **Gate exercise:** optionally prepend/append synthetic silence/noise pads to verify
+  gate open/close behavior and squelch settings.
+- **Output:** transcript events in the §7.1 wire format (so the real Flutter UI can
+  consume them unmodified), a JSONL transcript log, and a per-utterance latency report
+  (gate-open → first partial → final). That report is how the §6.4 targets get
+  measured on the dev machine before any Pi is involved — including the §6.1
+  model-residency overhead.
+- **Determinism:** greedy decoding makes runs reproducible (same file + hotwords →
+  same text), so the harness doubles as the seed of a regression suite; transcripts
+  can be diffed against stored expectations (scoring infrastructure already exists in
+  `training/benchmarks/`).
+- **Headless mode:** runs without the UI (for CI) or with it (for dev/demo).
+
+### 11.3 Full-stack dev launch (documented procedure)
+
+1. Start the daemon in file-replay mode against a test WAV.
+2. Run the Flutter UI on the Mac (`flutter run -d macos`), pointed at the local
+   daemon socket.
+3. Iterate on UI + pipeline together — no Pi required. A `dev.sh`/make target should
+   launch both with sane defaults.
+
+### 11.4 Environment self-check (`atcaption doctor`)
+
+Verifies, on either platform: model file present + checksum, crispasr binary
+executable, hotword files, airport index, settings file, socket path writable, and
+(production only) ALSA device enumeration. Runs as the final step of both the harness
+and the Pi install script (§12.2).
+
+---
+
+## 12. Packaging & One-Command Pi Deployment
+
+**Requirement (added 2026-12-11):** deploying everything onto a freshly imaged
+Raspberry Pi must be **a single setup script** — no manual steps beyond running it.
+
+### 12.1 Staging artifact (built on the dev machine)
+
+One release tarball / `dist/` directory containing everything the Pi needs:
+
+| Artifact | Source |
+| --- | --- |
+| `model/model-q8_0.gguf` (~481 MB) | `releases/model/` (v7 product model) |
+| `crispasr` Linux ARM64 CPU binary + license notices | CrispASR release assets (verify the `linux-arm64` asset at packaging time) + `THIRD_PARTY_NOTICES.txt` |
+| `daemon/` — `src/atcaption` package + pinned runtime deps + daemon entrypoint + systemd unit | this repo |
+| `config/` — `atc_hotwords.txt`, `aircraft_airlines_hotwords.txt`, `airport_coords.csv` (~25k rows), default settings | this repo |
+| `ui/` — flutter-pi asset bundle + AOT snapshot (`flutterpi_tool build --arch=arm64 --release`), flutter-pi runtime binary (aarch64, Bookworm+ build), systemd unit | built via flutterpi_tool (§2) |
+| `fixtures/` — one small test WAV for the post-install smoke test | benchmark corpus |
+| `install.sh`, `VERSION` manifest (git sha, model version, checksums) | this repo |
+
+### 12.2 `install.sh` requirements
+
+- **Idempotent & upgrade-safe:** stop services → swap artifacts → start → verify;
+  re-running on an existing install upgrades in place.
+- Installs OS dependencies (Raspberry Pi OS Bookworm: python3-venv, ALSA/userland
+  libs, etc.), creates the daemon venv, installs crispasr binary + model + configs,
+  installs the flutter-pi runtime + UI bundle, installs both systemd units
+  (`atcaption-daemon.service`, `atcaption-ui.service` → `flutter-pi --release`).
+- Configures kiosk boot: console autologin + screen blanking/DPMS off (automated via
+  non-interactive raspi-config where possible; otherwise clearly documented).
+- **Fails fast** with clear messages on missing/corrupt artifacts (checksum
+  verification); never leaves a half-installed service running.
+- Finishes with `atcaption doctor` (§11.4) + a **smoke test**: the bundled fixture WAV
+  through the harness path → a transcript event must arrive before the install is
+  declared successful.
+- Optional `--uninstall` (keeps logs/settings by default).
+
+### 12.3 Update flow
+
+- Dev machine: `./deploy/push.sh` (or `make deploy`) = build staging artifact →
+  rsync to the Pi → ssh `install.sh`.
+- Version string (git sha + model version) is shown in the UI diagnostics corner and
+  in `doctor` output, so field devices are always identifiable.
+
+### 12.4 Packaging risks to verify early
+
+| Risk | Check |
+| --- | --- |
+| CrispASR ARM64 Linux build availability/quality | ✅ Asset exists: v0.8.59 ships `crispasr-linux-arm64.tar.gz` (verified 2026-12-11). Remaining check: download + run it on the Pi early (Milestone 2 bring-up) — server mode + hotwords + §6.4 latency |
+| Python runtime deps need aarch64/Bookworm wheels (or be pure Python) | Lock daemon deps; prefer stdlib/pure-Python paths |
+| flutter-pi aarch64 release binary requires glibc ≥ 2.34 | Bookworm (glibc 2.36) and Trixie are fine |
+| SD card endurance & capacity | ~0.5 GB model + configs + UI bundle fits any ≥8 GB card; use high-endurance SD (PRD §3.5) |
+
+---
+
+## 13. Deliverables (this milestone)
+
+1. `frontend/app/` — Flutter project (flutter-pi bundle target via `flutterpi_tool`)
+   implementing §3–§4 with a mock/stub backend for Mac-side development.
+2. `frontend/daemon/` (or extension of `src/atcaption`) — capture + inference + IPC
+   daemon implementing §5–§9 with the `AudioSource` abstraction (§7.3), packaged as a
+   systemd service.
+3. IPC contract definition (§7.1) as code/docs shared by both sides.
+4. `atcaption-harness` — file-replay test harness with real-time pacing (§11.2) plus
+   the `atcaption doctor` self-check (§11.4) and a `dev.sh` full-stack launcher
+   (§11.3).
+5. Staging-artifact builder + `install.sh` one-command Pi deployment + `push.sh`
+   update flow (§12).
+6. Ground-test checklist: audio device enumeration, latency measurement on Pi 5,
+   power-loss behavior, thermal check, 5"/7" landscape layout verification (§3.5).
+
+---
+
+## 14. Decision Log & Open Questions
+
+| # | Question | Status / Decision |
+| --- | --- | --- |
+| **Q1** | **Silence gating:** Silero VAD vs. energy gate. PRD §2.1 measured Silero-in-front-of-CrispASR as *worse* (WER ↑, throughput ~½). | ✅ **RESOLVED** — energy gate (§6.3), with a user-adjustable **squelch threshold** setting (§4 #6) to mitigate engine noise; gating stays pluggable |
+| **Q2** | **Audio hardware:** USB sound card vs. ADC-capable HAT (Pi 5 has no analog input). | ✅ **RESOLVED** — support both; hardware-agnostic via configurable ALSA capture device |
+| **Q3** | **GPS:** hardware planned, or manual-only? | ✅ **RESOLVED** — GPS HAT planned (NMEA/UART); manual airport-code entry must work fully without GPS; fix takes priority when valid |
+| **Q4** | **Settings scope:** include the mock's extra controls? | ✅ **RESOLVED** — the four requested settings + ownship callsign only; dimmer, night-red mode, auto-scroll toggle out of scope |
+| **Q5** | **Architecture:** daemon owns audio + inference; Flutter is a thin IPC client (§7)? | ✅ **RESOLVED** — confirmed |
+| **Q6** | **Diagnostic retention/export policy** (§9)? | ✅ **RESOLVED** — rolling cap (≈ last 2 flight-hours or 512 MB, whichever first), USB export |
+| **Q7** | **Pause semantics:** stop capture, stop inference, or freeze display only? | ✅ **RESOLVED** — pause everything: capture and inference both stop; transmissions during pause are lost |
+| **Q8** | **Build/deploy path** (§2)? | ✅ **RESOLVED (amended 2026-12-11)** — adopt **flutter-pi + `flutterpi_tool`**: build on macOS, deploy to the Pi over SSH; flutter-pi runtime installed once on the Pi. Supersedes the earlier "build on the Pi" decision |
+| **Q9** | **Dev-machine emulation:** how much of the pipeline runs off-Pi? | ✅ **RESOLVED (added 2026-12-11)** — entire pipeline except physical audio input; pluggable `AudioSource` (§7.3) + file-replay harness with real-time pacing (§11) |
+| **Q10** | **Deployment ergonomics:** how does everything reach the Pi? | ✅ **RESOLVED (added 2026-12-11)** — single staged artifact + idempotent `install.sh` with doctor + smoke test (§12) |
+| **Q11** | **Warm-model integration:** the current CrispASR backend re-loads the model per clip (subprocess CLI). Which residency approach closes the §6.1 gap? | ✅ **RESOLVED (verified 2026-12-11)** — **CrispASR server mode** (`crispasr --server`, supervised child process; POST `/inference` per gated clip with per-request `hotwords`/`hotwords_boost`/`beam_size=1`). Verified live with vendored v0.8.58 binary + v7 model: model loads once, no reload between requests (0.085→0.068→0.066 s per 5.8 s clip on M5 Pro). C ABI integration, page-cache-warm reload, and engine revisit all ruled out as unnecessary. Note: an earlier "no server mode" finding was wrong (truncated `--help` view); upstream docs (`docs/server.md`) + server source confirm per-request hotwords |
+| **Q12** | **Build-time decisions B1–B9** (§15): settings-store ownership, ownship hotword, ALSA mechanism, guard scope, nm support, boost default, pause-vs-in-flight, message ids/buffer, device-picker placement | ✅ **RESOLVED (adopted as proposed, 2026-12-11; override anytime)** — B1 unified settings store (daemon owns one JSON incl. font size; UI reads via `get_state`) · B2 ownship callsign = boosted hotword layer 4 · B3 `AlsaLiveSource` via `arecord` subprocess (stdlib-only; `sounddevice` fallback only if gap handling demands) · B4 degeneration guard on partials **and** finals, post-normalize on finals · B5 explicit nm path in daemon code (km/mi interfaces of `find_airports.py` untouched) · B6 `hotwords_boost` inherits the E16-validated batch value, re-validated via harness regression · B7 pause lets an in-flight `/inference` finish (seconds), then stops; pre-pause audio not lost · B8 message ids = uuid4 hex; `get_state` buffer N = 50 · B9 ALSA device picker lives in the diagnostics corner, not the six-setting sheet |
+| **Q13** | **B10 — daemon ↔ shared-package dependency strategy:** the daemon reuses `post_normalize_transcript` / `guard_transcript` / `atcaption.airports`, but the root `atcaption` distribution carries heavy ML deps (torch, transformers) that must never reach the Pi daemon venv (§12.4) | ✅ **RESOLVED (implemented in P0, 2026-12-11)** — the reused modules are **pure stdlib** (verified: `re`/`wave`/`csv`/`math` only; package backends are lazily imported by design). The `atcaption-daemon` package therefore declares **zero install dependencies** and loads the shared modules at runtime via `atcaption_daemon.shared`: normal `import atcaption.*` in the dev checkout, file-based fallback via `--atcaption-src`/`ATCAPTION_SRC` in production (install.sh places the light subset; Pi venv never installs the root distribution). Splitting the root package into a light base + `[ml]` extra is a worthwhile follow-up refactor, **not** required for this milestone |
+
+---
+
+## 15. Implementation Task List
+
+**How to read this section.** Tasks are grouped in phases **P0–P6**; each has a stable ID,
+a requirement reference, and a *Done when* acceptance criterion. **P0–P4 are fully
+executable on the dev machine (macOS)** — no Pi required. **P5–P6 need Pi hardware.**
+Dependencies: P0 blocks everything; **P0.3 (IPC contract) is the unlock for running the
+daemon track (P1) and the UI track (P3) in parallel**; P2 (harness) needs P1.1–P1.4;
+P4 needs P1+P2+P3; P5.1/P5.2 can start the moment a Pi is available, independently of
+the Mac track; P6 closes the milestone. Reusable code called out below is verified to
+exist: `guard_transcript` / `truncate_repetition` (`src/atcaption/transcribers/degeneration.py`),
+`post_normalize_transcript` (`src/atcaption/normalize.py`), `load_airport_index` /
+`find_airports_near` / `hotword_phrase` / `haversine_km` (`src/atcaption/airports.py`),
+benchmark scoring (`training/benchmarks/cockpit_e16`, `liveatc_kpao`).
+
+Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q12/Q13).
+
+### Task status (updated 2026-12-11)
+
+| Phase | Progress | Detail |
+| --- | --- | --- |
+| P0 Foundations & toolchain | **5/5 ✅** | Flutter 3.47.9 + flutterpi_tool 0.13.0 pinned; ARM64 cross-build verified; IPC contract green on both sides; VERSION manifest; decisions recorded |
+| P1 Daemon core | **2/13** | P1.1 `AudioSource` + `FileReplaySource` ✅ · P1.2 `EnergyGate` ✅ · P1.3–P1.13 pending (next: P1.3/P1.4 server supervisor + backend) |
+| P2 Harness, doctor, dev launch | 0/6 | — |
+| P3 Flutter UI | 0/10 | toolchain ready (P0.1); project scaffolded with contract + tests |
+| P4 Mac integration | 0/4 | — |
+| P5 Pi packaging | 0/7 | ARM64 bundle path already proven by P0.1 |
+| P6 Ground tests | 0/8 | needs Pi hardware |
+
+**Test totals: 77 Python (daemon) + 44 Dart (UI) — all green.**
+
+### P0 — Foundations & toolchain
+
+| ID | Status | Task | Ref | Done when |
+| --- | --- | --- | --- | --- |
+| P0.1 | ✅ | **Pin the Flutter SDK** to a version `flutterpi_tool` (0.13.0) supports; record the pin (e.g. FVM config + `deploy/README.md`); do not chase latest stable (§2) — **done: Flutter 3.47.9 via fvm, `frontend/app/.fvmrc`** | §2 | A hello-world Flutter app produces an ARM64 bundle + AOT snapshot on macOS via `flutterpi_tool build` — **verified: `build/flutter-pi/pi5-64/`, ELF aarch64** |
+| P0.2 | ✅ | **Repo scaffolding:** `frontend/daemon/` (Python package), `frontend/app/` (Flutter project), `deploy/` (builder, `install.sh`, `push.sh`); `src/atcaption` stays the shared package — **done: daemon package + Flutter project + `deploy/version.py`; `install.sh`/`push.sh` land with P5** | §13 | Tree matches §13 deliverable layout; daemon entrypoint runs `--help` from a clean checkout |
+| P0.3 | ✅ | **IPC contract as shared code:** one schema file (events `transcript.partial/final`, `status`, `diagnostics`; commands `set_location`, `set_hotword_radius`, `set_squelch`, `set_callsign`, `set_logging`, `pause`, `resume`, `get_state`) with a wire `version` field; typed models on the Python and Dart sides — **done: `frontend/ipc/contract.json` (+`state`/`ack`); Python 45 tests, Dart 44 tests, same golden samples** | §7.1 | Both sides parse identical sample frames; parse/encode unit tests on both sides pass |
+| P0.4 | ✅ | **VERSION manifest:** generated at staging time (git sha, model version, checksums); consumed by `doctor` and the UI diagnostics corner — **done: `deploy/version.py`** | §12.3, §11.4 | Staging script emits it; `doctor` and UI read it |
+| P0.5 | ✅ | **Settle build-time decisions B1–B9** (table below); record outcomes in §14 — **done: Q12/Q13 recorded** | §7.2, §8, §5 | §14 extended; no task below is blocked by an open question |
+
+> **P0 progress (2026-12-11).**
+> **P0.1 ✅** — pin recorded: **Flutter 3.47.9** (fvm-managed, `frontend/app/.fvmrc`)
+> + **flutterpi_tool 0.13.0**. Hello-world ARM64 build verified on macOS:
+> `flutterpi_tool build --arch=arm64 --cpu=pi5 --release` → `build/flutter-pi/pi5-64/`
+> with `app.so` + `libflutter_engine.so` confirmed **ELF ARM aarch64** by `file`,
+> plus the bundled aarch64 `flutter-pi` runtime, assets, and NOTICES. Note: the
+> tool even offers a **Pi 5-tuned engine** (`--cpu=pi5`, cortex-a76) — use it for
+> all Pi builds. Xcode 27.2 present → `flutter run -d macos` dev loop available.
+> **P0.2 ✅** — `frontend/daemon/` package scaffolded (`atcaption-daemon` CLI runs;
+> `uv sync --all-packages` provisions root + training + daemon in one `.venv`).
+> **P0.3 ✅** — `frontend/ipc/contract.json` is the single source of truth (adds
+> `state` + `ack` frame types and the null-omission convention; §7.1 updated).
+> Python implementation + tests green; Dart mirror (`frontend/app/lib/ipc/contract.dart`)
+> **compiles clean (`flutter analyze`: no issues) and passes its golden-sample
+> suite** — 43 Dart tests + 45 Python tests against the same samples.
+> **P0.4 ✅** — `deploy/version.py` emits the VERSION manifest (git sha/dirty, model
+> v7 derived from `train_summary.json`, optional checksums; `--stdout` for scripts).
+> **P0.5 ✅** — B1–B9 adopted as proposed (§14 Q12); B10 dependency strategy resolved
+> and implemented (§14 Q13).
+
+### P1 — Daemon core (all testable on macOS)
+
+> **P1 progress (2026-12-11).**
+> **P1.1 ✅** — `AudioSource` seam + `FileReplaySource`: uniform 30 ms s16le
+> frames; WAV ingest with resample + downmix (8/16/24/32-bit, any rate/channels —
+> pure stdlib); 1×/fast/N× pacing; multi-file concatenation + inter-file gap pads;
+> verified on a real v7 corpus clip (5.80 s → 194 frames, 9 ms in fast mode). 18 tests.
+> **P1.2 ✅** — `EnergyGate`: normalized-RMS frames; pre-roll / min-speech /
+> hangover state machine (pre-roll buffer sized to cover the whole min-speech run —
+> catches phoneme onsets); **frame-count deterministic** (fast-mode regression runs
+> reproduce exactly); runtime `set_threshold` (the squelch command path); `reset`
+> (pause semantics) + `flush` (end-of-stream). 14 tests incl. synthetic
+> speech/silence/blip/engine-noise scenarios. Daemon suite total: **77 tests green**.
+
+| ID | Status | Task | Ref | Done when |
+| --- | --- | --- | --- | --- |
+| P1.1 | ✅ | **`AudioSource` seam + `FileReplaySource`:** interface (open/start/stop, 16 kHz mono s16le frame emission); WAV ingest with resample; pacing at 1× wall-clock and `fast`/multiplier; `--source file:<path>` | §7.3, §11.2 | A test WAV streams frames at both paces through the interface; resampling verified on a non-16 kHz input |
+| P1.2 | ✅ | **Energy gate + utterance segmentation:** RMS per ~30 ms frame; threshold + min speech duration (~300–600 ms) + trailing hangover (~400 ms); pluggable `Gate` interface; emits utterance segments with UTC start; squelch threshold adjustable at runtime | §6.3 | Synthetic tests (speech + silence + engine-noise pads) open/close gates correctly; `set_squelch` changes behavior live |
+| P1.3 | 🔲 | **`crispasr --server` supervisor:** spawn child (`-m model.gguf -l en --port …`), poll `/health`, wait-ready, restart with backoff on death, request timeouts, clean shutdown; status events on state changes | §6.1 | `kill -9` on the server mid-session recovers automatically without daemon restart; ready-to-transcribe logged with timing |
+| P1.4 | 🔲 | **Server-mode transcriber backend:** `POST /inference` multipart (`file`, `hotwords`, `hotwords_boost`, `beam_size=1` **always explicit**, `language=en`); parse `{text, segments, duration}`; per-request timing hooks; replaces the per-clip CLI path inside the daemon (old backend kept for batch use only) | §6.1, §6.5 | Fixture clips transcribe via the server path matching vendored CLI batch output on spot checks; no model reload observable between requests |
+| P1.5 | 🔲 | **Hotword stack manager:** layers — `atc_hotwords.txt`, `aircraft_airlines_hotwords.txt`, airport overlay, ownship callsign boosted (B2); rebuild on location/radius/callsign change **without interrupting in-flight inference**; new overlay applies from the next segment; assigns `hotword_overlay_id` for diagnostics | §8 | Radius change → updated hotword payload on the next `/inference` request; overlay id present in diagnostic JSONL |
+| P1.6 | 🔲 | **Airport overlay generator in the daemon:** reuse `airports.py` (`load_airport_index`, `find_airports_near`, `hotword_phrase`); nm support (B5); ident→centroid lookup + validation for the `set_location` command | §8, §4 #3 | Unit tests against `airport_coords.csv`: given ident + radius (nm), expected airports appear, Title-Cased; invalid idents rejected |
+| P1.7 | 🔲 | **Output pipeline wiring:** `guard_transcript` + `post_normalize_transcript` on finals (partials per B4); deterministic end-to-end | §6.5 | Golden test: fixture transcripts through the daemon pipeline equal the batch pipeline's output |
+| P1.8 | 🔲 | **Settings store:** daemon-owned JSON (location, radius_nm, callsign, squelch, logging, audio device, + font size per B1); atomic writes (tmp + fsync + rename); load-at-start; corrupt file → defaults + `diagnostics` event | §7.2, §10 | SIGKILL during write leaves old-or-new file, never corrupt; settings restored at boot |
+| P1.9 | 🔲 | **IPC server:** AF_UNIX socket (path configurable; XDG runtime dir on Pi, repo-local on Mac), JSONL frames, multiple clients, `get_state` snapshot (settings + last N messages, B8); serves the full P0.3 contract | §7.1, §10 | Python integration test: connect, receive events, issue every command, `get_state` returns buffer |
+| P1.10 | 🔲 | **Pause/resume (pause-everything):** stop capture + gate + inference; in-flight request handling per B7; `status` → `paused`; resume restores capture | §3.1, Q7 | Integration test: pause mid-transmission behaves per B7; badge/`status` events correct |
+| P1.11 | 🔲 | **Diagnostic logging (gated, default off):** WAV segments of gated speech + JSONL transcript lines `{utc_start, text_final, latency_ms, model_version, hotword_overlay_id, settings_snapshot_hash}` + event log (device errors, clipping, restarts); rolling cap ≈ 2 flight-hours / 512 MB; recording-indicator event to UI | §9 | Toggle on → capped logs appear under `/var/lib/atcaption/logs` (or configured path); toggle off → writes stop; indicator event fires |
+| P1.12 | 🔲 | **`AlsaLiveSource`:** capture via B3 mechanism (proposed: `arecord` subprocess — pure stdlib, ALSA userland present on Pi OS; `sounddevice` fallback if gap handling demands); configurable device; 16 kHz mono s16le; level/clipping monitoring → `diagnostics` events; dropout logging | §5, §12.4 | Captures cleanly from a USB sound card on the Pi test box; dropouts/clipping logged as events |
+| P1.13 | 🔲 | **GPS source (software-ready):** NMEA (GGA/RMC) parse from serial device; valid fix authoritative over manual airport code; simulated NMEA feed for tests; **no-GPS path must work fully unchanged** (Q3) | §8 | Unit tests on recorded NMEA sentences; simulated fix updates location + overlay; app functions with source absent |
+
+### P2 — Harness, doctor, dev launch (§11)
+
+| ID | Task | Ref | Done when |
+| --- | --- | --- | --- |
+| P2.1 | **`atcaption-harness` CLI:** input = WAV files / directory / playlist ("flight session"); ingest + resample; 1× real-time pacing default, `--pacing fast`/`Nx`; optional silence/noise pads; emits §7.1 wire-format events + JSONL transcript log; headless mode | §11.2 | `releases/atc_lora_dataset_v7/test/` corpus runs end-to-end headless at both paces |
+| P2.2 | **Latency report:** per utterance — gate-open → first partial → final, plus inference duration and end-to-end; JSONL + human-readable summary; records the dev-machine baseline for §6.4 (including model-residency overhead) | §11.2, §6.4 | Report produced for the corpus; §6.4 targets computed and compared |
+| P2.3 | **Deterministic regression suite:** stored expected transcripts diffed per run; WER scoring reused from `training/benchmarks/`; CI-runnable headless | §11.2 | `harness regress` exits non-zero on unexpected transcript changes; passes on a clean tree |
+| P2.4 | **`atcaption doctor`:** model file + checksum, crispasr binary executable (platform-correct), hotword files, airport index, settings file, socket path writable, (production only) ALSA enumeration, VERSION string | §11.4 | Doctor passes on macOS; each check demonstrably fails with a clear message when broken |
+| P2.5 | **`dev.sh` full-stack launcher:** daemon in file-replay mode + Flutter UI on macOS, sane defaults, one command (§11.3 procedure) | §11.3 | Fresh checkout → `./dev.sh` → UI shows replayed transcripts |
+| P2.6 | **Fixture WAV:** pick one small, deterministic clip for the post-install smoke test; stage under `fixtures/` | §12.1, §12.2 | Fixture transcribes to expected text via the daemon path |
+
+### P3 — Flutter UI
+
+| ID | Task | Ref | Done when |
+| --- | --- | --- | --- |
+| P3.1 | **Project scaffold:** pinned SDK (P0.1); **landscape-locked**; **zero native plugins** (IPC via `dart:io` Unix sockets only); mock/stub backend for UI-only development | §13.1, §2, §3.5 | `flutter run -d macos` shows the kiosk shell; `flutterpi_tool build --release` produces an ARM64 bundle |
+| P3.2 | **Theme + design tokens:** exact mock palette (§3.3), Roboto, dark-only; night/NVG accents excluded (out of scope) | §3.3 | Token file matches mock values 1:1 |
+| P3.3 | **IPC client:** Dart AF_UNIX JSONL client per P0.3 contract; auto-reconnect with backoff; `get_state` on every (re)connect to restore transcript buffer | §7.1, §10 | Killing + restarting the daemon recovers the UI with no user action |
+| P3.4 | **Cockpit screen chrome:** header (identity + logo placeholder, `TAIL: … • COM1 MONITOR`, RX LIVE/PAUSED badge, recording indicator, settings button; 68 px) + bottom bar (oversized PAUSE/UNPAUSE, LATEST; 84 px) | §3.1 | Pixel-faithful to mock at 1280×800 |
+| P3.5 | **Transcript feed:** chronological cards, auto-scroll-to-newest with free scrollback, `LIVE STREAM` indicator with in-place partial updates, message list capped ~200 in memory, smooth under partial cadence (≥ 30 fps) | §3.1, §10 | Production-cadence partial streaming shows no jank; cap/eviction verified in a long session |
+| P3.6 | **Message card + entity highlighting:** UTC `HH:MM:SSZ` monospace, ownship badge, port the mock's `_buildRichTranscriptText` regexes (callsign → amber; runway/heading/squawk/altimeter/frequencies/altitudes → sky) | §3.2, §3.1 | Fixture transcript renders with mock-identical highlighting |
+| P3.7 | **Responsive landscape layout:** compact mode when `MediaQuery` height < ~500 px; header/footer compaction; scrollable settings sheet; ≥ 48 px touch targets at 800×480; **no DPR 1.0 assumption** — verify with flutter-pi pixel-ratio override (issue #495 fix) at DPR ≈ 2.24 | §3.5 | Layout verified at 800×480 and 1280×800, both DPRs (emulated on Mac) |
+| P3.8 | **Settings sheet (six settings):** font-size slider (18–34, live apply), location input with airport-index validation + inline error, radius (50 nm default, 10–200), diagnostics toggle (off), ownship callsign, squelch slider (+ calibrate action if B-note says in scope); all propagate via IPC | §4 | Each setting round-trips: UI → daemon → persistence → reboot restore |
+| P3.9 | **UI prefs persistence:** font size stored via `dart:io` JSON (never `shared_preferences`), atomic writes (per B1 storage decision) | §7.2, §2 | Survives restart and abrupt power loss |
+| P3.10 | **Status/error surfacing:** `status` events drive RX badge + error detail; daemon-crash recovery UX; version string in diagnostics corner | §7.1, §10, §12.3 | Simulated daemon crash → visible recovery state → buffer restored via `get_state` |
+
+### P4 — Mac full-stack integration & baselines
+
+| ID | Task | Ref | Done when |
+| --- | --- | --- | --- |
+| P4.1 | **Full-stack dev run:** real daemon (file-replay source) + real UI over Unix sockets — not the mock | §11.3 | §11.3 procedure works end-to-end on macOS |
+| P4.2 | **Measure §6.4 targets on the dev machine:** final ≤ ~4 s per 5 s clip (projected 2–4 s), partial lag < ~2 s, UI event→display < 100 ms; record report | §6.4, §11.2 | Numbers recorded; any miss flagged and root-caused before Pi work |
+| P4.3 | **Regression baseline:** store expected transcripts + latency baseline; wire into P2.3 | §11.2 | `harness regress` green on a clean checkout, red on injected text changes |
+| P4.4 | **Soak test:** multi-hour file-replay session; watch daemon + UI memory, message cap, log cap, reconnect stability | §10 | No leaks/corruption; §10 memory + performance targets hold |
+
+### P5 — Pi packaging & bring-up (§12)
+
+| ID | Task | Ref | Done when |
+| --- | --- | --- | --- |
+| P5.1 | **ARM64 binary early check (do first on hardware):** download `crispasr-linux-arm64.tar.gz` (v0.8.59), run `--server` on the Pi, hotword request, timing | §12.4, §6.1 | Binary runs on Pi; first on-hardware latency evidence recorded (§12.4 risk closed) |
+| P5.2 | **flutter-pi runtime on the Pi:** prebuilt aarch64 release (glibc ≥ 2.34 — Bookworm OK) or source build; render a hello-world bundle; verify DPR handling | §2, §3.5 | UI renders on the DSI panel; #528 jank fix present in the runtime build |
+| P5.3 | **Daemon dependency audit:** lock daemon deps; verify aarch64/Bookworm wheels or pure-Python paths; venv creation in `install.sh` | §12.4 | Locked deps install cleanly on the Pi |
+| P5.4 | **Staging-artifact builder:** one command on macOS → `dist/` per §12.1 table (model + checksums, crispasr arm64 + `THIRD_PARTY_NOTICES.txt`, daemon, config, ui bundle, fixtures, `install.sh`, `VERSION`) | §12.1 | Artifact builds reproducibly; checksums verified |
+| P5.5 | **`install.sh`:** idempotent (stop → swap → start → verify), OS deps + venv + units + kiosk boot config (autologin, DPMS off), fail-fast checksum verification, `doctor` + smoke test (fixture WAV → transcript event), `--uninstall` (keeps logs/settings) | §12.2 | Freshly imaged SD → one command → working system; re-run upgrades in place; failure leaves no half-installed service |
+| P5.6 | **systemd units:** `atcaption-daemon.service` + `atcaption-ui.service` (`flutter-pi --release`), `Restart=on-failure`, UI ordered after daemon, journald logging | §2, §7, §10 | Both autostart at boot; killing either recovers automatically |
+| P5.7 | **`push.sh` update flow:** build artifact → rsync → ssh `install.sh`; version string visible in UI corner + `doctor` | §12.3 | Field update is one command from the dev machine |
+
+### P6 — Ground tests & hardening (hardware required)
+
+| ID | Task | Ref | Done when |
+| --- | --- | --- | --- |
+| P6.1 | **Audio bring-up:** enumerate + select USB sound card and ADC-capable HAT; input gain; clipping flagging; dropout logging on a live intercom tap | §5 | Both hardware options tested (or one + documented note); clean capture verified |
+| P6.2 | **Squelch calibration:** ambient noise floor at engine-idle/cruise; set default threshold; fix range; implement "calibrate" action if in scope | §4 #6, §6.3 | Gate opens on speech and stays closed on engine noise in realistic recordings |
+| P6.3 | **§6.4 latency validation on Pi 5:** final ≤ ~4 s per 5 s clip; partial cadence; UI event→display < 100 ms; thread-count tuning | §6.4, §11.1 | Measured on hardware; if targets miss → engine/thread revisit per §6.4 note |
+| P6.4 | **Boot + power-loss:** system usable ≤ ~30 s from power-on; model warm ≤ ~5 s after daemon start; repeated abrupt power-offs → no corruption, no manual intervention | §10, §2 | Checklist passes over ≥ 10 power cycles |
+| P6.5 | **Thermal:** sustained inference with Active Cooler; no throttling | §10 | Soak run shows stable clocks/temps |
+| P6.6 | **Display validation on real panels:** 5" and 7" landscape; touch targets; feed dominance; no raster jank during partials; portrait locked out | §3.5 | Both panels pass on hardware |
+| P6.7 | **GPS HAT integration (when hardware arrives):** NMEA wiring, fix priority, location-source indicator in UI | §8 | Live fix updates the airport overlay |
+| P6.8 | **Shakedown:** real flight or realistic ATC session; transcript quality spot-check; USB diagnostics export | §9, §1 | Exported logs reviewable; milestone sign-off |
+
+### Build-time decisions (all resolved — recorded in §14 Q12/Q13)
+
+| # | Decision | Flagged in | Resolution (adopted 2026-12-11) |
+| --- | --- | --- | --- |
+| B1 | Settings storage: separate UI-prefs JSON vs. unified daemon `settings.json` | §7.2 | **Unified** — daemon owns one settings file (single writer, atomic); font size persisted daemon-side; UI reads via `get_state`. Simpler power-loss story |
+| B2 | Ownship callsign as boosted hotword (layer 4)? | §8 item 4 | **Yes** — confirmed against PRD §2.2; boost value follows B6 |
+| B3 | `AlsaLiveSource` capture mechanism | §5, §12.4 | **`arecord` subprocess** (pure stdlib; ALSA userland ships with Pi OS; §12.4 prefers stdlib/pure-Python); `sounddevice` only if gap handling demands |
+| B4 | Degeneration guard on partials, finals-only, or both? | §6.5 | **Guard both** (cheap, prevents junk partials); post-normalize on finals only (idempotent anyway) |
+| B5 | nm support for airport lookup | §4 #3 | Explicit **nm path** in daemon code (1 nm = 1.852 km conversion at the call site); `find_airports.py`'s km/mi interfaces untouched |
+| B6 | `hotwords_boost` default | §6.1 | Inherit the value validated by the batch backend/E16 runs; re-validate via P2.3 regression before locking |
+| B7 | In-flight request when pause hits | Q7, §3.1 | **Let the in-flight `/inference` finish** (seconds at most), then stop; audio captured before pause is not lost; new audio during pause is |
+| B8 | Message id scheme + `get_state` buffer size N | §7.1, §10 | uuid4 hex ids; **N = 50** recent messages in the daemon buffer |
+| B9 | ALSA device picker placement (multiple cards) | §5 | **Diagnostics corner**, not the main settings sheet — keeps §4's six-setting scope intact |
+| B10 | Daemon ↔ shared-package dependency strategy (torch must never reach the Pi venv) | §7, §12.4 | **Zero install deps** — `atcaption_daemon.shared` loads the pure-stdlib modules at runtime (normal import in dev; `--atcaption-src` file fallback in prod). Implemented in P0; §14 Q13 |
+
+### Deliverables mapping (§13 → tasks)
+
+| §13 deliverable | Tasks |
+| --- | --- |
+| 1. `frontend/app/` Flutter project | P3.1–P3.10 (+ P0.1, P0.2) |
+| 2. `frontend/daemon/` capture + inference + IPC | P1.1–P1.13 (+ P0.2, P0.5) |
+| 3. IPC contract as code/docs | P0.3 (+ P1.9, P3.3) |
+| 4. Harness + doctor + `dev.sh` | P2.1–P2.6 |
+| 5. Staging artifact + `install.sh` + `push.sh` | P5.3–P5.7 (+ P2.4, P2.6) |
+| 6. Ground-test checklist | P6.1–P6.8 |
