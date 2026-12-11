@@ -1,6 +1,8 @@
 # ATCaption
 
-Offline cockpit ATC radio transcriber — training data harnessing pipeline and Proof of Concept workspace.
+Offline cockpit ATC radio transcriber — training data harnessing pipeline, model training/eval, and product inference stack.
+
+**Current product model:** Cohere Transcribe 2 Nano LoRA (**v7**, license-clean) on the **CrispASR** runtime (GGUF `q8_0`, 481 MB) with inference-time hotword biasing + deterministic post-normalization. Decision record: PRD §4.3.1.
 
 **Project Docs:** [PRD.md](PRD.md) | [LiveATC Data Harnessing Eng Doc](docs/liveatc-data-harnessing.md)
 
@@ -11,7 +13,7 @@ Offline cockpit ATC radio transcriber — training data harnessing pipeline and 
 ```text
 atcaption/
 ├── PRD.md                                  # Product requirements, hardware BOM & roadmap
-├── README.md                               # Setup & training-data workflow instructions
+├── README.md                               # Setup, data workflow & product inference instructions
 ├── pyproject.toml                          # Python 3.11 package & dependency manifest
 ├── docs/
 │   └── liveatc-data-harnessing.md          # Data pipeline architecture & QA design doc
@@ -19,30 +21,43 @@ atcaption/
 │   ├── cli.py                              # CLI entrypoint (segment, transcribe, captions, compare, audit, benchmark, eval, train, export, package)
 │   ├── metadata.py                         # LiveATC filename parser & generic radio prompt
 │   ├── segmenter.py                        # ffmpeg decode + Silero VAD + -1 dBFS WAV writer
-│   ├── normalize.py                        # Timestamp & bracket-tag cleanup
+│   ├── normalize.py                        # Timestamp/bracket cleanup + ATC spoken-number harmonization
+│   ├── airports.py                         # Airport index search + spoken-name derivation (hotword overlays)
 │   ├── captions.py                         # YouTube auto-caption normalization & clip mapping
 │   ├── audit.py                            # Local browser audio/transcript audit server
 │   ├── eval.py                             # Aviation WER, number accuracy & callsign evaluator
-│   ├── train.py                            # Apple Silicon MPS FP32 LoRA training & merging
-│   ├── export.py                           # Merged HF -> GGML / whisper-quantize (Q5_1) / CT2
+│   ├── train.py                            # Apple Silicon MPS FP32 LoRA training & merging (Whisper + Cohere)
+│   ├── export.py                           # Merged HF -> GGML/Q5_1/CT2 (Whisper) or CrispASR GGUF (Cohere)
 │   ├── packager.py                         # Session-isolated Hugging Face AudioFolder packager
 │   └── transcribers/
 │       ├── base.py                         # Pluggable Transcriber ABC & TranscriptResult
-│       ├── faster_whisper_backend.py       # HF -> CTranslate2 converter + faster-whisper engine
+│       ├── degeneration.py                 # Repetition-loop guard (default-on for CrispASR)
+│       ├── faster_whisper_backend.py       # HF -> CTranslate2 converter + faster-whisper engine (teacher path)
 │       ├── gemini_backend.py               # Optional Gemini multimodal audio adapter
-│       └── whisper_cpp_backend.py          # Local whisper-cli backend for GGML .bin verification
+│       ├── whisper_cpp_backend.py          # Local whisper-cli backend for GGML .bin verification
+│       ├── moonshine_backend.py            # Moonshine edge ASR via HF Transformers
+│       ├── cohere_backend.py               # Cohere Transcribe 2 via HF Transformers (needs 5.x venv)
+│       └── crispasr_backend.py             # CrispASR GGUF CLI backend (product path; hotwords + guard)
+├── scripts/
+│   ├── run_backend_eval.py                 # Standalone eval runner for lean inference venvs
+│   ├── rescore_pred.py                     # Re-score a pred CSV raw (frozen) or ATC-harmonized
+│   ├── build_airport_index.py              # Build config/airport_coords.csv from OurAirports (public domain)
+│   ├── find_airports.py                    # Airports near a lat/lon -> hotword overlay file
+│   ├── compare_benchmarks.py               # Markdown comparison table across baseline JSONs
+│   └── convert-cohere-asr-v2-to-gguf.py    # Upstream CrispASR HF -> GGUF converter (export path)
+├── config/
+│   ├── atc_hotwords.txt                    # Generic FAA/CTAF hotword vocabulary
+│   ├── aircraft_airlines_hotwords.txt      # Aircraft types + airline callsigns (no location leakage)
+│   └── airport_coords.csv                  # US airport -> lat/lon index (generated)
 ├── raw/                                    # Incoming raw .mp3 / .wav / .webm files (gitignored)
 ├── processed/                              # Archive of raw files after segmentation (gitignored)
-├── models/                                 # Cached CT2 int8 teacher conversions (gitignored)
+├── models/                                 # CrispASR binary, cached teacher weights, LoRA runs & GGUFs (gitignored)
 ├── staging/                                # Training data workspace: segmented WAVs, manifests, drafts & audits (gitignored)
-│   ├── wavs/
-│   ├── segments_manifest.csv
-│   ├── drafts/
-│   └── flying_salesman_imc/                # Per-session training data workspace
 ├── benchmarks/                             # Frozen held-out gold evaluation suites, never used for training (gitignored)
 │   ├── cockpit_e16/                        # 28 San Martin cockpit 3.5mm clips (gold.csv + wavs/ + baselines/)
 │   └── liveatc_kpao/                       # 20 Dec 7 KPAO LiveATC clips (gold.csv + wavs/ + baselines/)
 └── releases/                               # Packaged Hugging Face AudioFolder datasets (gitignored)
+    └── atc_lora_dataset_v7/                # Current license-clean release (v5 minus LDC94S14A clips)
 ```
 
 ### Training vs. Eval Separation
@@ -56,19 +71,32 @@ atcaption/
 - **macOS** (Apple Silicon) with **`ffmpeg`** and **`uv`** installed (`ffmpeg` is used to decode `.mp3`/`.wav` audio streams to 16 kHz mono).
 - **Python 3.11** (managed automatically by `uv`).
 
+Two environments, because the Whisper teacher stack and the Cohere product stack need incompatible `transformers` major versions (core pin is `>=4.45,<5`):
+
 ```bash
-# Core pipeline (Silero VAD, faster-whisper, ct2-transformers-converter, audit UI, packager)
+# .venv — main pipeline (Silero VAD, faster-whisper teacher, audit UI, packager; transformers 4.x)
 uv sync --python 3.11
 
-# Optional: enable Gemini multimodal audio backend
-uv sync --python 3.11 --extra gemini
-export GEMINI_API_KEY="your-api-key"
+# .venv-cohere — Cohere product stack (transformers 5.x): LoRA training + CrispASR/cohere eval.
+# Install the package editable without deps (the <5 pin would conflict), then add the 5.x stack.
+uv venv .venv-cohere --python 3.11
+uv pip install -p .venv-cohere/bin/python -e . --no-deps
+uv pip install -p .venv-cohere/bin/python \
+  "transformers>=5,<6" torch peft accelerate soundfile numpy safetensors huggingface-hub
 
-# Optional: include Hugging Face datasets package for downstream training/loading
-uv sync --python 3.11 --extra packaging
+# Optional extras (main venv)
+uv sync --python 3.11 --extra gemini      # Gemini multimodal backend (export GEMINI_API_KEY)
+uv sync --python 3.11 --extra packaging   # HF datasets for AudioFolder validation
 
-# Verify CLI
+# CrispASR runtime binary (product STT engine; vendored at models/crispasr/, gitignored).
+# The CrispASR backend itself is stdlib-only — this binary is its only requirement.
+mkdir -p models/crispasr
+curl -L -o /tmp/crispasr.tar.gz https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.58/crispasr-macos-arm64.tar.gz
+tar xzf /tmp/crispasr.tar.gz -C models/crispasr   # -> models/crispasr/crispasr (repo-convention path)
+
+# Verify
 uv run atcaption --help
+.venv-cohere/bin/python -c "import atcaption; print('cohere venv OK')"
 ```
 
 ---

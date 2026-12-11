@@ -1,0 +1,108 @@
+# Generic aircraft-type + airline hotword vocabulary for CrispASR cohere_v2
+# greedy biasing. Companion to config/atc_hotwords.txt (domain phrases).
+#
+# Principles:
+#   - GENERIC aviation vocabulary only: aircraft models/types and airline
+#     names. NO airport names, NO facility call signs — no location leakage,
+#     so runs with this file stay comparable to frozen baselines.
+#   - one phrase per line; Title Case required (runtime is case-sensitive)
+#   - requires greedy decoding (--beam-size 1)
+#   - standard spellings win: "Seneca" (not "Senica"), "Bonanza" (not
+#     "Bananza") — biasing toward misspellings would fight the gold refs.
+#     "Kingair" kept alongside "King Air" since both spellings are spoken.
+#
+# Usage:
+#   atcaption eval --backend crispasr --model <gguf> --beam-size 1 \
+#       --transcript-mode clean \
+#       --hotwords-file config/atc_hotwords.txt \
+#       --hotwords-file config/aircraft_airlines_hotwords.txt
+#   (optionally + a location airport overlay from scripts/find_airports.py)
+
+# --- General aviation: Cessna ---
+Cessna
+Cessna 152
+Cessna 172
+Skyhawk
+Cessna 182
+Skylane
+Cessna 206
+Cessna 210
+Cessna Caravan
+Caravan
+Citation
+Citation Bravo
+Conquest
+
+# --- General aviation: Piper ---
+Piper
+Cherokee
+Warrior
+Archer
+Seneca
+Malibu
+Piper Cub
+
+# --- General aviation: Beechcraft ---
+Beechcraft
+Beech
+Bonanza
+Baron
+King Air
+Kingair
+Skipper
+
+# --- General aviation: modern composites / kits / others ---
+Mooney
+Cirrus
+SR20
+SR22
+Diamond
+DA40
+DA42
+RV
+Sling
+Sling TSi
+Jabiru
+Kitfox
+Sonex
+ICON
+Beaver
+Otter
+
+# --- Business / turboprop ---
+Pilatus
+PC-12
+TBM
+Gulfstream
+Challenger
+Legacy
+Phenom
+Dash 8
+
+# --- Commercial manufacturers ---
+Boeing
+Airbus
+
+# --- Airlines (US majors + regional brands, as spoken on radio) ---
+# Note: "Delta" (the airline) is intentionally absent — the token "Delta" is
+# already in the ICAO phonetic list in config/atc_hotwords.txt, and hotword
+# biasing is token-based, so one entry covers both the letter D and the
+# airline ("Delta 123"). Do not re-add it here (duplicate = double boost).
+United
+American
+Southwest
+Alaska
+JetBlue
+SkyWest
+Envoy
+Republic
+PSA
+Spirit
+Frontier
+Allegiant
+Horizon
+Endeavor
+Compass
+Mesa
+ExpressJet
+Sun Country

@@ -18,6 +18,7 @@ class TranscriptResult:
     latency_sec: float
     backend: str
     model_id: str
+    degeneration_truncated: bool = False
 
 
 class Transcriber(ABC):

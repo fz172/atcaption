@@ -193,3 +193,171 @@ def export_hf_to_ct2(hf_dir: Path, out_dir: Path, quantization: str = "int8") ->
     if proc.returncode != 0 or not (out_dir / "model.bin").exists():
         raise RuntimeError(f"ct2-transformers-converter failed ({proc.returncode}): {proc.stderr.strip()}")
     return out_dir
+
+
+# ---------------------------------------------------------------------------
+# Cohere Transcribe 2 -> CrispASR GGUF
+# ---------------------------------------------------------------------------
+
+
+def _load_safetensors_dir(model_dir: Path) -> dict[str, torch.Tensor]:
+    """Load a (possibly sharded) safetensors checkpoint directory into one dict."""
+    from safetensors.torch import load_file
+
+    index = model_dir / "model.safetensors.index.json"
+    if index.exists():
+        shard_names = sorted(set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values()))
+        state: dict[str, torch.Tensor] = {}
+        for name in shard_names:
+            state.update(load_file(str(model_dir / name)))
+        return state
+    single = model_dir / "model.safetensors"
+    if not single.exists():
+        raise FileNotFoundError(f"No model.safetensors (or shard index) in {model_dir}")
+    return load_file(str(single))
+
+
+def _safetensors_metadata(model_dir: Path) -> dict[str, str]:
+    """Collect custom safetensors metadata (e.g. residual_stream_scale) across shards."""
+    from safetensors import safe_open
+
+    index = model_dir / "model.safetensors.index.json"
+    if index.exists():
+        shard_names = sorted(set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values()))
+    else:
+        shard_names = ["model.safetensors"]
+    meta: dict[str, str] = {}
+    for name in shard_names:
+        with safe_open(str(model_dir / name), framework="pt") as f:
+            meta.update(f.metadata() or {})
+    return meta
+
+
+def export_merged_cohere_to_gguf(
+    merged_dir: Path,
+    out_dir: Path,
+    base_model: str,
+    quantize: str = "q8_0",
+    crispasr_dir: Path | str = Path("models/crispasr"),
+    converter_script: Path | str = Path("scripts/convert-cohere-asr-v2-to-gguf.py"),
+) -> dict[str, str]:
+    """Convert a merged Cohere Transcribe 2 HF directory to CrispASR GGUF.
+
+    Recipe verified against ``CohereLabs/cohere-transcribe-2.0-nano`` (see
+    ``scripts/smoke_cohere_lora.py``). Three compatibility shims are needed
+    because ``save_pretrained`` output differs from the base repo layout the
+    upstream CrispASR converter expects:
+
+    1. The converter reads alignment-head metadata keys (``word_timestamp_``,
+       ``word_boundary_``) that the HF checkpoint nests inside
+       ``alignment_head_config`` under generic names; alias them. Note the CTC
+       vocab is ``alignment_head_config.vocab_size`` -- NOT the text ``vocab_size``.
+    2. ``save_pretrained`` writes ``model.``-prefixed state-dict keys and drops
+       the non-trainable featurizer buffers; normalize back to the base repo's
+       key layout, carrying those buffers over from the base checkpoint.
+    3. The saved ``processor_config.json`` omits ``prompt_slots``/
+       ``prompt_template``; take processor/tokenizer/generation configs from the
+       base repo snapshot instead.
+
+    Returns a dict with ``gguf_f16`` and (unless ``quantize`` is "none")
+    ``gguf_quant`` paths.
+    """
+    from huggingface_hub import snapshot_download
+    from safetensors.torch import save_file
+
+    merged_dir = Path(merged_dir)
+    out_dir = Path(out_dir)
+    converter_script = Path(converter_script)
+    crispasr_dir = Path(crispasr_dir)
+    if not converter_script.exists():
+        raise FileNotFoundError(
+            f"Cohere GGUF converter not found: {converter_script} "
+            "(expected the CrispASR repo's models/convert-cohere-asr-v2-to-gguf.py)"
+        )
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    shim_dir = out_dir / "gguf_shim"
+    shim_dir.mkdir(parents=True, exist_ok=True)
+
+    print(f"Resolving base checkpoint snapshot for {base_model}...")
+    base_dir = Path(snapshot_download(base_model))
+
+    # 1. Patched config: alias the nested alignment-head keys.
+    cfg = json.loads((base_dir / "config.json").read_text(encoding="utf-8"))
+    ahc = cfg.get("alignment_head_config") or {}
+    cfg.setdefault("word_timestamp_vocab_size", ahc.get("vocab_size"))
+    cfg.setdefault("word_boundary_hidden_size", ahc.get("hidden_size"))
+    cfg.setdefault("word_boundary_kernel_size", ahc.get("kernel_size"))
+    (shim_dir / "config.json").write_text(json.dumps(cfg, indent=1), encoding="utf-8")
+
+    # 2. Normalized weights: strip "model." prefix, carry over base-only buffers.
+    merged_state = _load_safetensors_dir(merged_dir)
+    base_state = _load_safetensors_dir(base_dir)
+    stripped = {
+        (k[len("model."):] if k.startswith("model.") else k): v for k, v in merged_state.items()
+    }
+    normalized: dict[str, torch.Tensor] = {}
+    carried: list[str] = []
+    for k, v in base_state.items():
+        if k in stripped:
+            normalized[k] = stripped[k]
+        else:
+            normalized[k] = v  # non-trainable DSP buffers (featurizer fb/window)
+            carried.append(k)
+    leftover = sorted(set(stripped) - set(normalized))
+    if leftover:
+        raise RuntimeError(
+            f"Merged checkpoint has {len(leftover)} tensors absent from the base key layout "
+            f"(converter would reject): {leftover[:5]}"
+        )
+    if carried:
+        print(f"Carried {len(carried)} non-trainable buffer(s) from base: {carried}")
+    # Preserve the base checkpoint's custom safetensors metadata (e.g.
+    # residual_stream_scale): the converter reads it and SILENTLY defaults to
+    # wrong values when the key is missing.
+    base_meta = _safetensors_metadata(base_dir)
+    if base_meta:
+        print(f"Carrying base safetensors metadata: {base_meta}")
+    save_file(normalized, str(shim_dir / "model.safetensors"), metadata={**base_meta, "format": "pt"})
+
+    # 3. Processor/tokenizer/generation configs from the base snapshot.
+    for name in ("processor_config.json", "tokenizer.json", "generation_config.json"):
+        src = base_dir / name
+        if src.exists():
+            shutil.copy2(src, shim_dir / name)
+
+    # Convert to F16 GGUF (converter streams per-tensor progress; let it through).
+    f16_path = out_dir / "model-f16.gguf"
+    print(f"Converting to GGUF f16: {f16_path}")
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(converter_script),
+            "--model-dir",
+            str(shim_dir),
+            "--output",
+            str(f16_path),
+        ],
+        check=False,
+    )
+    if proc.returncode != 0 or not f16_path.exists():
+        raise RuntimeError(f"Cohere GGUF converter failed with exit code {proc.returncode}")
+
+    artifacts = {"gguf_f16": str(f16_path)}
+
+    qtype = quantize.strip().lower()
+    if qtype and qtype != "none":
+        quant_bin = crispasr_dir / "crispasr-quantize"
+        if not quant_bin.exists():
+            raise FileNotFoundError(
+                f"crispasr-quantize not found at {quant_bin}; point --crispasr-dir at the "
+                "vendored CrispASR distribution directory."
+            )
+        quant_path = out_dir / f"model-{qtype}.gguf"
+        print(f"Quantizing GGUF to {qtype}: {quant_path}")
+        proc = subprocess.run([str(quant_bin), str(f16_path), str(quant_path), qtype], check=False)
+        if proc.returncode != 0 or not quant_path.exists():
+            raise RuntimeError(f"crispasr-quantize failed with exit code {proc.returncode}")
+        artifacts["gguf_quant"] = str(quant_path)
+
+    return artifacts

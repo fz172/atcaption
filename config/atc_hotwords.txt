@@ -1,0 +1,111 @@
+# Generic US FAA / CTAF hotword vocabulary for CrispASR cohere_v2 greedy biasing.
+#
+# Principles (mirrors metadata.DEFAULT_PROMPT):
+#   - generic domain vocabulary only; NO airport names, facility call signs, or
+#     specific aircraft registrations, so benchmark results stay comparable to
+#     zero-shot runs and generalize to arbitrary airports
+#   - one hotword or phrase per line; phrases are matched as token sequences
+#   - requires greedy decoding (--beam-size 1); beam search is unbiased
+#   - CASE MATTERS: the runtime tokenizes each phrase as written, so write
+#     proper nouns in Title Case ("San Martin", not "san martin") — lowercase
+#     entries may never match the model's emitted tokens
+#   - per-word boost is optional: append ^N to a phrase ("San Martin^4.0");
+#     default boost is 2.0
+#   - NO aircraft types or airline names here — they live in
+#     config/aircraft_airlines_hotwords.txt (companion file); duplicating a
+#     phrase across files double-boosts it in the combined trie
+#
+# Airport names: do NOT add them here. Generate a location-derived overlay with
+# scripts/find_airports.py (from config/airport_coords.csv) and pass both files:
+#   atcaption eval --backend crispasr --model <gguf> \
+#       --hotwords-file config/atc_hotwords.txt \
+#       --hotwords-file <airport_overlay.txt> --beam-size 1 --transcript-mode clean
+#
+# Usage:
+#   atcaption eval --backend crispasr --model <nano.gguf> \
+#       --hotwords-file config/atc_hotwords.txt --beam-size 1 --transcript-mode clean
+
+# --- ICAO phonetic alphabet (spoken forms + common spelling variants) ---
+Alfa
+Bravo
+Charlie
+Delta
+Echo
+Foxtrot
+Golf
+Hotel
+India
+Juliet
+Juliett
+Kilo
+Lima
+Mike
+November
+Oscar
+Papa
+Quebec
+Romeo
+Sierra
+Tango
+Uniform
+Victor
+Whiskey
+Xray
+X-ray
+Yankee
+Zulu
+
+# --- Facility / sector callsign structure ---
+tower
+ground
+approach
+departure
+center
+ATIS
+CTAF
+clearance delivery
+
+# --- Standard phraseology ---
+cleared to land
+cleared for takeoff
+cleared ILS approach
+hold short
+line up and wait
+contact tower
+contact ground
+contact approach
+turn left heading
+turn right heading
+fly heading
+descend and maintain
+climb and maintain
+expect further clearance
+roger
+say again
+wind 270 at 10
+squawk
+flight level
+localizer
+glideslope
+downwind
+base turn
+final approach
+short final
+long final
+crosswind
+pattern
+number one
+number two
+touch and go
+stopped down
+taxi into
+runway heading
+wind correction
+
+# --- Numbers / altitude / squawk vocabulary ---
+altimeter
+feet
+thousand
+hundred
+squared
+dew point

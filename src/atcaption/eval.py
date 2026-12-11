@@ -6,6 +6,8 @@ import csv
 import json
 import re
 import shutil
+from collections.abc import Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -14,8 +16,33 @@ from tqdm import tqdm
 
 from atcaption.audit import resolve_staging_dir
 from atcaption.metadata import get_prompt_for_airport
-from atcaption.normalize import normalize_transcript
+from atcaption.normalize import normalize_atc, normalize_transcript, post_normalize_transcript
 from atcaption.transcribers import create_transcriber
+
+# Whether the shared scoring path applies ATC-domain harmonization
+# (normalize_atc: spoken-number conversion + known mishearing fixes) to both
+# reference and hypothesis. Default ON: the current scorer methodology, under
+# which benchmarks/*/baselines/normalized/ reports were produced. The frozen
+# pre-normalization baselines in benchmarks/*/baselines/ were scored with it
+# OFF; scripts/rescore_pred.py reproduces either methodology over a pred CSV.
+_ATC_NORMALIZATION = True
+
+
+def set_atc_normalization(enabled: bool) -> None:
+    """Globally enable/disable ATC-domain harmonization in the scoring path."""
+    global _ATC_NORMALIZATION
+    _ATC_NORMALIZATION = bool(enabled)
+
+
+@contextmanager
+def atc_normalization(enabled: bool):
+    """Context-managed :func:`set_atc_normalization` (restores the previous state)."""
+    previous = _ATC_NORMALIZATION
+    set_atc_normalization(enabled)
+    try:
+        yield
+    finally:
+        set_atc_normalization(previous)
 
 DRAFT_FIELDNAMES = [
     "clip_id",
@@ -126,6 +153,11 @@ def _normalize_text_common(text: str) -> str:
         s = s.replace(src, dst)
     s = _DIGIT_COMMA_RE.sub("", s)
     s = _DIGIT_HYPHEN_RE.sub("", s)
+    # ATC domain harmonization (spoken numbers -> digits, known mishearings).
+    # Applied inside the shared scorer path, so reference and hypothesis both
+    # get it: format differences vanish, genuine recognition errors remain.
+    if _ATC_NORMALIZATION:
+        s = normalize_atc(s)
     return s
 
 
@@ -403,8 +435,20 @@ def evaluate_backend(
     compute_type: str = "int8",
     beam_size: int = 5,
     save_pred: Path | None = None,
+    transcript_mode: str = "verbatim",
+    hotwords: str | None = None,
+    hotwords_file: Path | None = None,
+    hotwords_files: Sequence[Path] | None = None,
+    post_normalize: bool = False,
 ) -> EvalReport:
-    """Run a transcription backend live over audited gold clips and score the output."""
+    """Run a transcription backend live over audited gold clips and score the output.
+
+    ``post_normalize`` applies the production output post-processor
+    (``post_normalize_transcript``) to each transcript before it is scored and
+    saved. The scorer already harmonizes reference and hypothesis with
+    ``normalize_atc`` symmetrically, so this does not change metrics -- it only
+    affects the saved pred CSV (production-ready text).
+    """
     gold_rows = _load_gold_rows(gold_csv)
     resolved_staging = resolve_staging_dir(
         input_csv=gold_csv,
@@ -419,6 +463,10 @@ def evaluate_backend(
         device=device,
         compute_type=compute_type,
         beam_size=beam_size,
+        transcript_mode=transcript_mode,
+        hotwords=hotwords,
+        hotwords_file=hotwords_file,
+        hotwords_files=hotwords_files,
     )
 
     hyp_by_id: dict[str, tuple[str, float | None]] = {}
@@ -433,7 +481,7 @@ def evaluate_backend(
         row_airport = airport or row.get("airport") or "DEFAULT"
         effective_prompt = get_prompt_for_airport(row_airport, custom_prompt=prompt)
         res = transcriber.transcribe(wav_path, prompt=effective_prompt)
-        norm = normalize_transcript(res.text)
+        norm = post_normalize_transcript(res.text) if post_normalize else normalize_transcript(res.text)
         hyp_by_id[row["clip_id"]] = (norm, res.latency_sec)
 
         if save_pred is not None:

@@ -1,10 +1,10 @@
 # Engineering Doc: LiveATC Training Data Harnessing Pipeline
 
 **Related Documents:** [PRD.md](../PRD.md) | [README.md](../README.md)  
-**Target Output:** Audited, leakage-free Hugging Face `AudioFolder` dataset (`releases/atc_lora_dataset_v1/`)  
-**Target Model:** `openai/whisper-small.en` LoRA fine-tuning (US FAA general aviation domain)  
+**Target Output:** Audited, leakage-free Hugging Face `AudioFolder` dataset (`releases/atc_lora_dataset_v7/` — current license-clean release)  
+**Target Model:** LoRA fine-tuning of `CohereLabs/cohere-transcribe-2.0-nano` (product path, via CrispASR GGUF) — `openai/whisper-small.en` line (v1–v4) retired as product base but `jeffreysuu/whisper-atc-finetuned` remains the auto-labeling teacher; family auto-detected from the base checkpoint (PRD §4.3.1)  
 **Status:** Implemented (Stages 1–6) / Active PoC  
-**Last Updated:** 2026-12-07
+**Last Updated:** 2026-12-10
 
 ---
 
@@ -15,7 +15,7 @@ Transform raw, unsegmented audio files downloaded from **LiveATC.net** (`.mp3`) 
 
 ### Scope & Non-Goals
 - **In Scope:** Archive selection, session-level split assignment, audio decoding and conditioning, neural VAD slicing, aviation-tuned teacher auto-labeling, human-in-the-loop transcript auditing, text normalization, and dataset packaging/validation.
-- **Out of Scope:** Software installation/environment setup instructions, LoRA training scripts, adapter merging, and `whisper.cpp` `Q5_1` quantization (covered in downstream training docs).
+- **Out of Scope:** Software installation/environment setup instructions, LoRA training scripts, adapter merging, and CrispASR GGUF `q8_0` quantization (covered in the PRD §4.3 and the training docs).
 
 ---
 
@@ -31,7 +31,7 @@ flowchart TD
     S4["4. Pluggable Draft Labeling (faster-whisper US-ATC Teacher / Optional Gemini Audio)"]
     S5["5. Human Audit & Normalization (atcaption audit Local Web UI + Deterministic Normalizer)"]
     S6["6. Packaging & QA Gate (atcaption package AudioFolder Verification)"]
-    OUT["releases/atc_lora_dataset_v1/ (train/ + test/ + metadata.csv)"]
+    OUT["releases/atc_lora_dataset_v7/ (train/ + test/ + metadata.csv)"]
 
     S1 -->|"Raw MP3s + Split Manifest"| S2
     S2 -->|"16 kHz Mono Waveform"| S3
@@ -44,7 +44,7 @@ flowchart TD
 ### How the Pieces Work Together
 1. **LiveATC.net** (or direct cockpit 3.5mm intercom recordings) provides raw audio placed in `raw/`, with self-describing LiveATC filenames (`KPAO2-Twr-Dec-07-2026-1600Z.mp3`) automatically parsed into airport, mount, facility, ISO date, and UTC time so `train` and `test` sessions stay strictly isolated.
 2. **`ffmpeg`** decodes LiveATC's low-bitrate `.mp3` streams and multi-channel cockpit `.wav` files into uniform 16 kHz mono float waveforms, while **`numpy` / `soundfile`** normalize each clip's amplitude to `-1 dBFS`.
-3. **Silero VAD (ONNX Runtime)** detects actual human speech over VHF static and slices continuous recordings into isolated 1–15 second (configurable up to 30s for ATIS/AWOS) single-transmission `.wav` clips—using the **exact same segmentation parameters** planned for live cockpit inference.
+3. **Silero VAD (ONNX Runtime)** detects actual human speech over VHF static and slices continuous recordings into isolated 1–15 second (configurable up to 30s for ATIS/AWOS) single-transmission `.wav` clips. **Note:** Silero VAD is a *dataset-creation* tool only — the inference runtime (CrispASR + Cohere) segments audio internally; placing VAD in front of the product transcriber was measured to worsen WER and halve speed, so there is no training/inference segmentation-parity requirement (an earlier design assumption, now retired).
 4. **`ct2-transformers-converter`** converts a US-ATC-tuned Hugging Face teacher model (`jeffreysuu/whisper-atc-finetuned`) into CTranslate2 `int8` weights (preserving `tokenizer.json` and `preprocessor_config.json` for 128-mel-bin Large v3 compatibility) so **`faster-whisper`** can generate draft transcripts alongside per-clip confidence signals. A pluggable **`GeminiAudioTranscriber`** adapter shares the same interface for model comparisons (`atcaption compare`).
 5. **`atcaption audit`** (a zero-dependency local browser UI) streams each `.wav`, optionally shows a second model's draft side-by-side, sorts by low confidence or model disagreement, and persists human-verified edits atomically to `*_audited.csv` before **`normalize_transcript`** strips timestamps and bracket tags.
 6. **`atcaption package`** assembles the final `AudioFolder` structure under `releases/` and enforces hard QA checks (zero session leakage, exact audio/CSV parity, strict 16 kHz mono PCM16 WAV format) before LoRA training begins.
@@ -62,7 +62,7 @@ flowchart TD
 | **4. Convert** | **`ct2-transformers-converter`** | Bridges Hugging Face Transformers checkpoints to CTranslate2 `int8` format | One-time conversion of `jeffreysuu/whisper-atc-finetuned` for fast CPU batch inference |
 | **4. Label** | **`faster-whisper`** | High-throughput CTranslate2 Whisper engine with prompt & confidence score support | Runs US-ATC teacher model on each clip to produce `draft_metadata.csv` + log-probs |
 | **5. Audit** | **Local Audio/Text Review UI** | Eliminates teacher hallucinations and digit errors before they corrupt LoRA weights | Keyboard-driven replay, inline transcript edit, and approve/reject triage |
-| **5–6. QA** | **Text Normalizer + HF `datasets`** | Guarantees uniform Whisper training targets and catches packaging defects early | Standardizes formatting and validates `AudioFolder` loadability & zero leakage |
+| **5–6. QA** | **Text Normalizer + HF `datasets`** | Guarantees uniform training targets (Whisper teacher line + Cohere product line) and catches packaging defects early | Standardizes formatting and validates `AudioFolder` loadability & zero leakage |
 
 ### Tool Selection Rationale
 
@@ -77,7 +77,7 @@ Simple volume/energy squelch fails on VHF radio because open-squelch static can 
 - Splits a controller clearance and the pilot's readback into separate clips using a tuned `350 ms` silence boundary.
 - Filters out brief mic clicks and squelch pops (`< 600 ms`) as well as stuck-mic static bursts (`> 15 s`).
 - Prepends `180 ms` of audio padding so the opening syllables of a callsign are never clipped.
-- **Training/Inference Parity:** Using the identical Silero VAD model and thresholds during dataset creation ensures the LoRA sees the exact clip boundaries and lead-in padding it will encounter live in the cockpit.
+- **Training-data role only:** VAD shapes the clip boundaries and lead-in padding the LoRA sees during training. The product runtime does **not** run VAD in front of the transcriber (measured: worsens WER, halves speed — CrispASR chunks long audio itself), so clip-boundary parity between training and inference is not required.
 
 #### `numpy` & `soundfile`
 Cockpit and LiveATC transmissions vary widely in volume between a nearby tower transmitter and a weak, high-altitude aircraft. `numpy` scales each isolated clip to a uniform **`-1 dBFS`** peak (`0.89` linear amplitude) without amplifying whole-file static, and `soundfile` writes deterministic **16 kHz, mono, 16-bit PCM `.wav`** files required by Whisper feature extractors.
@@ -92,6 +92,13 @@ Auto-labeling alone is never sufficient for aviation: any teacher hallucination 
 
 #### Hugging Face `datasets` (`AudioFolder`) Validator
 Validating the packaged output directly with Hugging Face's `AudioFolder` loader guarantees that `metadata.csv`, relative `train/` and `test/` paths, UTF-8 encoding, and audio decoding match what the downstream `peft` LoRA trainer expects.
+
+#### Product STT: Cohere Transcribe 2 + CrispASR (vs. the Whisper line)
+The dataset pipeline is model-agnostic, but the **product** STT path moved from `whisper-small.en` LoRA (releases v1–v4, `whisper.cpp` `Q5_1`) to **Cohere Transcribe 2 Nano LoRA** (releases v5+; v7 = license-clean) running on the **CrispASR** ggml runtime. Measured drivers (full decision record + benchmark table in PRD §4.3.1):
+- **Quality:** best Whisper LoRA plateaued at 42.9% / 27.6% WER (KPAO / E16); fine-tuned Cohere v7 + hotword stack reaches **33.6% / 10.6%**, beating even the slow Whisper teacher (35.7% / 18.1% at ~6–7 s/clip).
+- **Speed:** CrispASR greedy inference ~0.12–0.14 s/clip on Apple Silicon Metal — ~12× faster than whisper-small.en; the 481 MB `q8_0` GGUF + ~0.7 GB RSS keeps the Pi 5 CPU path viable (Linux ARM64 builds exist).
+- **Capability:** CrispASR's inference-time Aho-Corasick **hotword biasing** (this repo's `config/*.txt` vocabulary stack + GPS airport overlays) has no Whisper equivalent — `initial_prompt` offers no token-level bias. Hotwords are what closed the airport/aircraft-name error gap without retraining.
+- The Whisper line remains in use where it still wins: the `jeffreysuu` teacher auto-labels training drafts (Stage 4) and serves as a frozen reference baseline.
 
 ---
 
@@ -144,7 +151,7 @@ Validating the packaged output directly with Hugging Face's `AudioFolder` loader
 - **Output:** `staging/drafts/<name>_audited.csv` preserving original draft columns alongside `audit_status` (`approved` / `edited` / `reject` / `pending`) and `final_transcription`.
 
 ### Stage 6 — Leakage-Free Packaging, Benchmark Promotion & Automated QA Gate
-- **Training Data (`atcaption package`):** Copies approved `staging/` WAVs into session-isolated `train/` and `test/` folders (`releases/atc_lora_dataset_v1/`), writes canonical UTF-8 `metadata.csv`, and enforces hard QA checks:
+- **Training Data (`atcaption package`):** Copies approved `staging/` WAVs into session-isolated `train/` and `test/` folders (`releases/atc_lora_dataset_<version>/`), writes canonical UTF-8 `metadata.csv`, and enforces hard QA checks:
   1. **Zero Leakage:** Zero overlap in `source_file` or `recording_date` between `train/` and `test/`.
   2. **Split Ratio:** `test/` represents ~15% of total speech duration / clip count.
   3. **CSV & File Parity:** Every `file_name` in `metadata.csv` exists on disk, and no orphan `.wav` files exist.
@@ -152,6 +159,12 @@ Validating the packaged output directly with Hugging Face's `AudioFolder` loader
   5. **Text Compliance:** No empty strings, no bracketed tags (`[...]`), and no Whisper timestamp tokens.
   6. **Loader Check:** Successfully loads via Hugging Face `datasets` `AudioFolder` builder without errors.
 - **Held-Out Evaluation Suites (`atcaption benchmark`):** Promotes 100% human-audited evaluation sessions out of `staging/` into self-contained `benchmarks/<name>/` directories (`gold.csv`, `wavs/`, `baselines/`) so frozen eval benchmarks are physically separated from training data.
+  - **Two scoring methodologies coexist:** the frozen `baselines/*.json` reports were scored by the original scorer (no ATC harmonization); `baselines/normalized/*.json` re-scored the same pred CSVs with the current scorer, which applies `normalize_atc` (spoken-number conversion + known mishearing fixes) identically to reference and hypothesis. The toggle lives in `eval.py` (`atc_normalization` / `set_atc_normalization`, default ON); `scripts/rescore_pred.py --raw` reproduces the frozen methodology over any pred CSV.
+  - **Production output post-processor:** `atcaption transcribe` / `atcaption eval --backend` accept `--post-normalize`, which applies `post_normalize_transcript` (light cleanup + `normalize_atc`) to `normalized_transcription` so drafts ship in the digit/terminology conventions of the gold references (`draft_transcription` stays raw). Idempotent; metrics are unaffected because the scorer harmonizes symmetrically.
+  - **Location-aware airport hotwords:** CrispASR hotwords are inference-time only (Aho-Corasick logit bias under greedy decoding) and case-sensitive (Title Case for proper nouns). `scripts/build_airport_index.py` builds `config/airport_coords.csv` from the public-domain OurAirports dataset (25k active US airports; re-run to refresh, `--extra` for private strips). `scripts/find_airports.py --lat <lat> --lon <lon> --radius-km N --top-k K --hotwords-out FILE` emits the K nearest airport spoken names (Airport/Municipal Airport/International Airport/Airpark/... suffixes stripped; heliports excluded by default) as a hotword file. `--hotwords-file` is repeatable on `transcribe`/`eval`/`run_backend_eval.py` — pass `config/atc_hotwords.txt` plus `config/aircraft_airlines_hotwords.txt` plus the airport overlay (best measured configuration: all three — see the aircraft/airline bullet below). Benchmark hygiene: querying a benchmark airport's location puts that airport's name into the hotwords, so such runs are airport-conditioned and must be labeled separately from the frozen generic-vocab baselines.
+  - **Degeneration guard (repetition loops):** greedy + hotword-biased decoding can fall into repetition attractor states on garbled/low-SNR audio (a phrase repeats 100-500x; per-clip WER >1000%). Measured: the runtime's own knobs do NOT stop it (`--frequency-penalty` 0.0-4.0, `--max-len`, `--no-fallback` all byte-identical). `src/atcaption/transcribers/degeneration.py` guards client-side: earliest word n-gram repeating 4+ times consecutively is truncated after its first occurrence (legitimate short repeats survive), plus a duration-scaled length backstop. Active by default in the CrispASR backend; flag surfaces as `TranscriptResult.degeneration_truncated`. Validated: truncates all observed loops, zero false positives across 266 v5-test clips.
+  - **v7 — LDC-free retrain (license-clean product candidate):** v4/v5 train splits contained 984/400 clips of LDC94S14A (ATC0, paid-licensed, redistribution-restricted) — undocumented at the time. `releases/atc_lora_dataset_v7/` = v5 minus those 400 clips (1,004 train / 266 test; test split unchanged). v7 LoRA (identical recipe/seed to v6) improves held-out eval_loss 0.6599 → 0.6301 and beats v6 on WER in all 12 frozen-benchmark comparisons (e.g. E16 hwloc 12.8% → 10.9% raw / 12.0% → 10.0% ATC; KPAO hwloc 34.9% → 34.4% raw), with number-error rates down everywhere and callsigns flat except KPAO-clean (45.5% → 36.4% on 22 callsigns — within MPS run-to-run noise for a 20-clip suite). v4/v5/v6 artifacts are license-encumbered; v7 is the distributable line.
+  - **Aircraft/airline hotwords (`config/aircraft_airlines_hotwords.txt`):** ~90 generic aircraft types (Cessna 172/Skyhawk, Skylane, Citation, Piper Cherokee/Seneca, Bonanza, King Air, Mooney, Cirrus SR22, Diamond, RV, **Sling/Sling TSi**, TBM, Pilatus PC-12, Gulfstream, …) + US airline radio callsigns (United, Delta, American, Southwest, Alaska, JetBlue, SkyWest, …). Standard spellings only (Seneca/Bonanza, not the colloquial misspellings); Title Case; no location leakage, so these runs stay baseline-comparable. Measured effect is surgical: on v7, adding this list improves 2 clips and regresses 0 across both frozen benchmarks — "T Band 900" → "TBM 900" (KPAO), "9213" → "213" (E16). Best-in-class numbers come from the full stack (generic + aircraft + location airports): KPAO 33.6% raw / 33.2% ATC, E16 10.6% raw / 9.8% ATC.
 
 ---
 
@@ -183,20 +196,36 @@ atcaption/
 │   ├── cli.py                              # CLI: segment, transcribe, compare, audit, benchmark, eval, train, export, package
 │   ├── metadata.py                         # LiveATC filename parser & airport prompts
 │   ├── segmenter.py                        # ffmpeg decode + Silero VAD + -1 dBFS WAV writer
-│   ├── normalize.py                        # Deterministic transcript cleanup
+│   ├── normalize.py                        # Deterministic transcript cleanup + ATC spoken-number harmonization
+│   ├── airports.py                         # Airport index loading, haversine search, spoken-name derivation
 │   ├── audit.py                            # Local web audio/transcript review server
 │   ├── eval.py                             # Aviation WER/digit/callsign eval & benchmark promotion
-│   ├── train.py                            # Apple Silicon MPS FP32 LoRA training & merging
-│   ├── export.py                           # Merged HF -> GGML / Q5_1 / CT2 exporter
+│   ├── train.py                            # Apple Silicon MPS FP32 LoRA training & merging (Whisper + Cohere)
+│   ├── export.py                           # Merged HF -> GGML / Q5_1 / CT2 (Whisper) or CrispASR GGUF (Cohere)
 │   ├── packager.py                         # Session-isolated AudioFolder packager & QA gate
 │   └── transcribers/
 │       ├── base.py                         # Pluggable Transcriber ABC & TranscriptResult
 │       ├── faster_whisper_backend.py       # HF -> CT2 converter + faster-whisper engine
 │       ├── gemini_backend.py               # Optional Gemini multimodal audio adapter
-│       └── whisper_cpp_backend.py          # Local whisper-cli backend for GGML .bin verification
+│       ├── whisper_cpp_backend.py          # Local whisper-cli backend for GGML .bin verification
+│       ├── moonshine_backend.py            # Moonshine edge ASR via HF Transformers
+│       ├── cohere_backend.py               # Cohere Transcribe 2 via HF Transformers (needs 5.x venv)
+│       └── crispasr_backend.py             # CrispASR GGUF CLI backend (Metal/CUDA/CPU) + hotwords
+├── scripts/
+│   ├── run_backend_eval.py                 # Standalone eval runner for lean inference venvs
+│   ├── rescore_pred.py                     # Re-score a pred CSV raw (frozen) or ATC-harmonized
+│   ├── build_airport_index.py              # Build config/airport_coords.csv from OurAirports (public domain)
+│   ├── find_airports.py                    # Airports near a lat/lon -> hotword file for inference
+│   ├── compare_benchmarks.py               # Markdown comparison table across baseline JSONs
+│   ├── smoke_cohere_lora.py                # LoRA mechanics smoke test for cohere_asr_v2 (train/merge/parity)
+│   └── convert-cohere-asr-v2-to-gguf.py    # Upstream CrispASR HF -> GGUF converter (v6/v7 export path)
+├── config/
+│   ├── atc_hotwords.txt                    # Generic FAA/CTAF hotword vocabulary (CrispASR greedy biasing)
+│   ├── aircraft_airlines_hotwords.txt      # Generic aircraft-type + airline hotwords (no location leakage)
+│   └── airport_coords.csv                  # US airport -> lat/lon index for location-aware hotwords
 ├── raw/                                    # Incoming LiveATC MP3s & cockpit recordings (gitignored)
 ├── processed/                              # Processed raw files moved out of raw/ after segmentation (gitignored)
-├── models/                                 # Cached CT2 int8 teacher weights & LoRA runs (gitignored)
+├── models/                                 # Cached CT2 int8 teacher weights, LoRA runs, CrispASR binary + GGUFs (gitignored)
 ├── staging/                                # Training workspace: manifests, WAVs, drafts & audits (gitignored)
 │   ├── wavs/
 │   ├── segments_manifest.csv               # Currently holds KPBI training clips
@@ -210,14 +239,17 @@ atcaption/
 │   ├── cockpit_e16/                        # 28 San Martin cockpit clips (gold.csv + wavs/ + baselines/)
 │   └── liveatc_kpao/                       # 20 Dec 7 KPAO LiveATC clips (gold.csv + wavs/ + baselines/)
 └── releases/                               # Final QA-passed Hugging Face AudioFolder outputs (gitignored)
-    └── atc_lora_dataset_v1/
+    └── atc_lora_dataset_v7/                # Current license-clean release (v5 minus 400 LDC94S14A clips)
+        ├── README.md                       # Provenance, license status, train command, benchmark results
         ├── metadata.csv                    # UTF-8: file_name,transcription
-        ├── train/
-        └── test/
+        ├── train/                          # 1,004 clips (67.5 min)
+        └── test/                           # 266 clips (18.2 min; identical to v5's test split)
 ```
 
+Historical releases `atc_lora_dataset_v1/`–`v5/` also exist locally; v4/v5 contain LDC94S14A material and are **not distributable** (v7 supersedes them).
+
 ### Contract Handed Off to LoRA Training
-The downstream MacBook M5 (`peft` + PyTorch MPS) training stage consumes `releases/atc_lora_dataset_v1/` directly via Hugging Face `AudioFolder` and relies on three guarantees:
+The downstream MacBook M5 (`peft` + PyTorch MPS) training stage consumes `releases/atc_lora_dataset_v7/` directly (AudioFolder layout via `metadata.csv`) and relies on three guarantees:
 1. Every `.wav` is 16 kHz, mono, 16-bit PCM, peak-normalized to `-1 dBFS`, and represents a single radio transmission (`1.0–15.0 s`).
 2. Every `transcription` is normalized plain text with consistent digits and zero timestamps or bracket tags.
-3. The `test/` split is 100% human-audited and session-isolated, providing a trustworthy benchmark for the PoC Go/No-Go gate (`>85%` callsign accuracy, zero digit transpositions, zero silence hallucinations).
+3. The `test/` split is 100% human-audited and session-isolated, providing a trustworthy benchmark for the PoC Go/No-Go gate (status in PRD §5: E16 callsigns pass at 94.4%; KPAO callsigns and zero-transposition targets not yet met).

@@ -7,6 +7,9 @@ benchmarks/
 releases/
 models/
 
+# Generated data indexes (rebuild: scripts/build_airport_index.py)
+config/airport_coords.csv
+
 # Audio containers (defense-in-depth, in case audio lands outside raw/)
 *.mp3
 *.wav
@@ -23,6 +26,7 @@ models/
 
 # --- Python / tooling ---
 .venv/
+.venv-cohere/
 __pycache__/
 *.pyc
 *.pyo

@@ -1,11 +1,11 @@
 # Product Requirements Document (PRD): ATCaption
 
 **Project:** ATCaption — Cockpit Live ATC Radio Transcriber  
-**Status:** Brainstorming / Preparation  
+**Status:** Desktop PoC complete — v7 Cohere model validated on frozen benchmarks; Raspberry Pi hardware build pending  
 **Target Platform:** Raspberry Pi 5 (Desktop-First PoC on Apple Silicon MacBook M5)  
 **Target Budget:** $250 – $500 USD  
 **Related Docs:** [README.md](README.md) | [LiveATC Data Harnessing Eng Doc](docs/liveatc-data-harnessing.md)  
-**Last Updated:** 2026-12-07
+**Last Updated:** 2026-12-10
 
 ---
 
@@ -31,19 +31,22 @@ General aviation pilots operating in busy airspace (e.g., NorCal Approach, Class
 
 ## 2. Core Functionality & Requirements
 
-### 2.1 Audio Capture & Squelch Gating (VAD)
+### 2.1 Audio Capture & Segmentation
 - Continuously sample mono audio at **16 kHz** from the USB audio interface fed by the headset tap.
-- Run **Silero VAD (ONNX)** continuously on incoming audio to wake transcription only when speech breaks squelch.
-- Suppress background cockpit noise, static bursts, and stuck-mic conditions (`MAX_CLIP_SEC = 15.0`) to prevent Whisper silence hallucinations and reduce CPU heat/power draw.
-- Segment single radio transmissions cleanly (separating controller calls from pilot readbacks using tuned silence boundaries) and preserve leading audio padding so initial callsign syllables are not clipped.
+- **Runtime segmentation is handled by the STT engine, not a separate VAD stage.** Measured on the Cohere/CrispASR path: placing Silero VAD in front of the transcriber *worsens* WER and roughly halves throughput — the model chunks long audio itself (up to 35 s internally). The runtime feeds CrispASR audio segments directly; a lightweight energy gate may precede it only to skip sustained silence for power saving.
+- **Silero VAD (ONNX) is a dataset-creation tool only**: it slices raw LiveATC/cockpit recordings into single-transmission training clips with VHF-tuned thresholds (eng doc Stage 2–3). It is not part of the inference runtime.
+- Stuck-mic and repetition failure modes are handled at decode time by the **degeneration guard** (repetition-loop truncation, default-on in the CrispASR backend) instead of a hard clip cap.
 
 ### 2.2 Real-Time Offline Speech-to-Text (STT)
-- Transcribe short ATC bursts (typically **2–6 seconds**) locally using **`whisper.cpp`** with an aviation-adapted **`whisper-small.en`** model (custom US FAA LoRA merged and quantized to **`Q5_1`**).
-- Support configurable **`--initial-prompt`** context strings injected per flight/region containing local airport names, ATC facilities, fixes, standard clearances, and the ownship tail number (e.g., `N532SL, Palo Alto Tower, San Martin, NorCal Approach, ...`).
-- Standardize transcript output to **numeric digits** (`270`, `29.92`, `135.15`, `1200`) rather than spelled-out words for instant cockpit scanability.
+- Transcribe short ATC bursts (typically **2–6 seconds**) locally using the **CrispASR** runtime with **Cohere Transcribe 2 Nano**, fine-tuned on US FAA audio (custom LoRA merged and quantized to GGUF **`q8_0`**, ~481 MB file, ~0.7 GB resident). Current product model: **v7** (license-clean; decision record in §4.3.1).
+- Domain conditioning is **inference-time hotword biasing** (Aho-Corasick logit bias under greedy decoding; swappable per invocation, no retraining), assembled from three vocabulary files:
+  1. `config/atc_hotwords.txt` — generic FAA/CTAF phraseology,
+  2. `config/aircraft_airlines_hotwords.txt` — ~90 aircraft types + US airline radio callsigns,
+  3. a **location overlay** generated from the device's GPS position by `scripts/find_airports.py` (K nearest airports → spoken names, e.g. `Palo Alto`, `San Martin`).
+- Standardize transcript output to **numeric digits** (`270`, `29.92`, `135.15`, `1200`) rather than spelled-out words via the deterministic, idempotent `--post-normalize` post-processor for instant cockpit scanability.
 
 ### 2.3 Entity Highlighting & Optional LLM Parsing
-- **MVP (Whisper-Only Pipeline):** Use zero-overhead Python **regular expressions (`regex`)** to detect and color-highlight high-priority items in real time:
+- **MVP (regex pipeline):** Use zero-overhead Python **regular expressions (`regex`)** to detect and color-highlight high-priority items in real time:
   - Ownship callsign / tail number
   - Altitudes & flight levels
   - Headings & runway assignments
@@ -57,7 +60,7 @@ General aviation pilots operating in busy airspace (e.g., NorCal Approach, Class
 - Large, high-contrast typography with color-coded badges/highlights for callsigns and numeric clearances.
 - Scrolling reverse-chronological feed of recent transmissions with timestamps.
 - Day / Night high-contrast display modes.
-- Minimal touch controls suitable for turbulence: airport/tail-number `--initial-prompt` profile switcher, clear screen, and pause/mute capture.
+- Minimal touch controls suitable for turbulence: hotword-profile switcher (aircraft/facility presets + GPS airport-overlay refresh), clear screen, and pause/mute capture.
 
 ---
 
@@ -71,7 +74,7 @@ General aviation pilots operating in busy airspace (e.g., NorCal Approach, Class
 - **Evaluated Alternative (Not Selected):** **NVIDIA Jetson Orin Nano Super Developer Kit** (67 TOPS, configurable 7W/15W/25W power modes; supports `faster-whisper` on GPU). Provides lower latency for heavy AI stacks, but exits the Raspberry Pi ecosystem and increases power/adapter complexity.
 
 ### 3.2 Compute & AI Acceleration Trade-Off (Pi 5 CPU vs. AI HAT+ 2)
-For short **5-second ATC radio calls**, Whisper's text decoder runs sequentially token-by-token, making CPU execution on Pi 5 fast enough without dedicated NPU hardware unless a local LLM runs concurrently.
+For short **5-second ATC radio calls**, the text decoder runs sequentially token-by-token, making CPU execution on Pi 5 fast enough without dedicated NPU hardware unless a local LLM runs concurrently. Sizing below was done for the original Whisper plan; the current Cohere Nano `q8_0` path has a comparable CPU budget (481 MB model, ~0.7 GB RAM — verified on desktop; Pi figure projected).
 
 | Metric (5s ATC Clip) | Raspberry Pi 5 CPU (`whisper.cpp`) | Pi 5 + AI HAT+ 2 (Hailo-10H NPU, 40 TOPS / 8GB RAM) |
 | :--- | :--- | :--- |
@@ -81,8 +84,8 @@ For short **5-second ATC radio calls**, Whisper's text decoder runs sequentially
 | **CPU Load During Audio** | High (**60%–90%** across 4 cores) | Low (**<15%**; NPU handles math) |
 | **Power Draw** | **~8W – 11W** under burst load | **~10W – 13W** (adds ~2.5W for NPU) |
 
-- **MVP Decision:** **Defer the Raspberry Pi AI HAT+ 2 (~$200)** for the Whisper-only MVP. Running `whisper.cpp` (`Q5_1`) on the Pi 5 CPU meets real-time needs while saving ~$200 and reducing power draw.
-- **Upgrade Path:** Add **AI HAT+ 2 (Hailo-10H with 8GB dedicated RAM)** in a later milestone if enabling concurrent local LLM flight-strip parsing. *(Note: Avoid older Hailo-8L / Hailo-8 HATs, which only accelerate vision models.)*
+- **MVP Decision:** **Defer the Raspberry Pi AI HAT+ 2 (~$200)**. Running CrispASR (Cohere Nano `q8_0`, 481 MB) on the Pi 5 CPU is projected to meet real-time needs (~2–4 s per 5 s clip; to be verified on hardware) while saving ~$200 and reducing power draw. Note: the Hailo NPU accelerates vision/Whisper-class models — it does **not** accelerate CrispASR GGUF inference, so an NPU upgrade path would require revisiting the STT engine (see Milestone 4).
+- **Upgrade Path:** Add **AI HAT+ 2 (Hailo-10H with 8GB dedicated RAM)** in a later milestone only if enabling concurrent local LLM flight-strip parsing. *(Note: Avoid older Hailo-8L / Hailo-8 HATs, which only accelerate vision models.)*
 
 ### 3.3 Audio Signal Chain (Pilot Headset Tap)
 To capture clean VHF radio audio without alternator whine, clipping, or panel impedance mismatch:
@@ -96,7 +99,7 @@ To capture clean VHF radio audio without alternator whine, clipping, or panel im
 
 ### 3.5 Estimated Bill of Materials (BOM)
 
-| Component | MVP (Whisper-Only) | Expanded (+ AI HAT+ 2) | Notes |
+| Component | MVP (CrispASR on CPU) | Expanded (+ AI HAT+ 2) | Notes |
 | :--- | :---: | :---: | :--- |
 | Raspberry Pi 5 (8GB) + Active Cooler | Included | Included | Core compute & thermal management |
 | Waveshare 7" DSI Capacitive Touch Display | Included | Included | MIPI DSI video + power |
@@ -117,9 +120,11 @@ To capture clean VHF radio audio without alternator whine, clipping, or panel im
 flowchart LR
     A["Headset Tap (3.5mm)"] --> B["Kopul GLI-35 Isolator"]
     B --> C["StarTech USB Audio (16kHz Mono)"]
-    C --> D["Silero VAD (ONNX CPU)"]
-    D -->|"Speech Segment (0.6s-15s)"| E["whisper.cpp (small.en LoRA Q5_1)"]
-    E -->|"Raw Transcript"| F["Python Regex Highlighter"]
+    C --> D["CrispASR Runtime<br/>(Cohere Nano v7 LoRA, GGUF q8_0,<br/>greedy decode)"]
+    GPS["Device GPS Position"] -.->|"find_airports.py overlay"| D
+    HW["Hotword Files<br/>(generic + aircraft/airlines + airport overlay)"] -.-> D
+    D --> E["Degeneration Guard + Post-Normalize"]
+    E --> F["Python Regex Highlighter"]
     F -.->|"Optional Future Stage"| G["Local 3B LLM (Qwen/Llama/Phi)"]
     F --> H["Cockpit Kiosk UI (PyQt6 / Chromium)"]
     G -.-> H
@@ -127,36 +132,52 @@ flowchart LR
 
 ### 4.2 Runtime Software Stack
 - **Operating System:** Raspberry Pi OS 64-bit (Debian-based).
-- **Voice Activity Detection:** **Silero VAD (ONNX CPU)** tuned for VHF aviation radio characteristics:
-  - `SAMPLE_RATE = 16000` (16 kHz mono)
-  - `VAD_THRESHOLD = 0.45` (sensitive enough to catch clipped/weak transmissions)
-  - `MIN_SPEECH_MS = 600` (ignore brief squelch pops/clicks < 0.6s)
-  - `MIN_SILENCE_MS = 350` (split controller calls vs. pilot readbacks cleanly)
-  - `SPEECH_PAD_MS = 180` (preserve initial callsign syllables)
-  - `MAX_CLIP_SEC = 15.0` (drop abnormal stuck-mic or long static bursts)
-- **Speech-to-Text Engine:** **`whisper.cpp`** executing the merged LoRA model quantized to GGML **`Q5_1`** (~190 MB footprint, resident warm in RAM).
-- **Post-Processing:** Python `regex` matcher for tail numbers, altitudes, headings, runways, squawks, and frequencies.
+- **Speech-to-Text Engine:** **CrispASR** (ggml runtime; prebuilt macOS Metal / Linux x86_64 / Linux ARM64 CPU binaries) executing the merged Cohere Transcribe 2 Nano LoRA quantized to GGUF **`q8_0`** (~481 MB file, ~0.7 GB resident warm in RAM), **greedy decoding** (required for hotword biasing; beam search buys ~0 WER at 2×+ the cost and disables hotwords).
+- **Hotword biasing:** Aho-Corasick logit bias from the vocabulary files in §2.2; case-sensitive (Title Case for proper nouns); optional per-phrase boost (`Name^4.0`, default 2.0).
+- **Voice Activity Detection:** **dataset creation only** (Silero VAD ONNX, VHF-tuned: `VAD_THRESHOLD = 0.45`, `MIN_SPEECH_MS = 600`, `MIN_SILENCE_MS = 350`, `SPEECH_PAD_MS = 180`, `MAX_CLIP_SEC = 15.0`). Not in the inference runtime — measured to worsen WER on the Cohere path, which chunks long audio itself.
+- **Post-Processing:** deterministic transcript post-normalizer (`--post-normalize`: digit/terminology harmonization, idempotent) + default-on **degeneration guard** (repetition-loop truncation; the runtime's own knobs were measured unable to stop these loops) + Python `regex` matcher for tail numbers, altitudes, headings, runways, squawks, and frequencies.
 - **Display UI:** Full-screen kiosk application using **PyQt6 / Tkinter** or **Chromium `--kiosk`** serving a local web UI.
 
 ### 4.3 Model Selection & LoRA Fine-Tuning Strategy
-- **Base Model:** **`openai/whisper-small.en`** (~242M parameters). `base.en` serves as a lower-latency fallback if needed.
-- **Reference Open-Source ATC Checkpoints:**
-  - `jeffreysuu/whisper-atc-finetuned` — fine-tuned on US FAA LiveATC feeds (SFO/JFK/IAH); recommended **teacher model** for auto-labeling US training clips.
-  - `cody-li/ft_wspr_sm_jt_64_128_fold1` — reference `whisper-small.en` LoRA architecture (`r=64`, `alpha=128`).
-  - `jacktol/whisper-medium.en-fine-tuned-for-ATC` & `jacktol/whisper-large-v3-finetuned-for-ATC` — strong general ATC models, though skewed toward European/ICAO phraseology.
+- **Base Model (product):** **`CohereLabs/cohere-transcribe-2.0-nano`** (Apache 2.0), chosen over the original Whisper plan after measured bake-offs (§4.3.1). The 2B Cohere Transcribe 2 variant was evaluated and **ruled out for Pi 5** (too large); Nano at `q8_0` (481 MB) fits the edge budget.
+- **Legacy / teacher models (still in use for dataset auto-labeling and as baselines):**
+  - `jeffreysuu/whisper-atc-finetuned` — fine-tuned on US FAA LiveATC feeds (SFO/JFK/IAH); the draft-labeling **teacher** and a strong reference baseline.
+  - `openai/whisper-small.en` — original PoC base (v1–v4 release line); superseded as the product path.
+  - `cody-li/ft_wspr_sm_jt_64_128_fold1` — reference `whisper-small.en` LoRA architecture (`r=64`, `alpha=128`); the LoRA config carried over to the Cohere runs.
+
+#### 4.3.1 Why the product moved from Whisper to Cohere (decision record)
+Measured on the two frozen benchmarks — KPAO (LiveATC tower/ground, 20 clips) and E16 (San Martin cockpit intercom, 28 clips), raw scoring, inference-only latency on Apple Silicon Metal:
+
+| Model | KPAO WER | E16 WER | Callsign (E16) | Latency / clip |
+| :--- | :---: | :---: | :---: | :---: |
+| vanilla whisper-small.en | 57.1% | 34.0% | 11.1% | ~1.6 s |
+| our Whisper LoRA v4 (Q5_1 GGML) | 42.9% | 27.6% | 66.7% | ~0.6 s |
+| jeffreysuu Whisper ATC teacher (faster-whisper, CPU) | 35.7% | 18.1% | 88.9% | ~6–7 s |
+| Cohere Nano q8 zero-shot | 64.7% | 40.4% | 83.3% | ~0.13 s |
+| **Cohere Nano v7 LoRA + full hotword stack** | **33.6%** | **10.6%** | **94.4%** | **~0.12–0.14 s** |
+
+- **Quality:** the Whisper line plateaued (best in-house LoRA: 42.9% / 27.6%). The fine-tuned Cohere path reaches **33.6% / 10.6%** — beating even the 6–7 s Whisper *teacher* on both sets — with E16 callsign accuracy at 94.4% and number-error rates down to 15.7–18.8%.
+- **Speed:** CrispASR greedy inference is ~12× faster than whisper-small.en and ~50× faster than the teacher (0.12–0.14 s vs ~1.6 s / 6–7 s per clip). On Pi 5, the 481 MB `q8_0` model + ~0.7 GB RSS fits with headroom; projected ~2–4 s per 5 s clip on ARM64 CPU (to verify on hardware).
+- **Hotword biasing:** CrispASR supports inference-time Aho-Corasick logit biasing — swappable vocabulary, no retraining — which is what makes the location-aware airport overlays (§2.2) and the aircraft/airline lists possible. Whisper's only conditioning lever (`initial_prompt`) offers no token-level bias and proved unreliable.
+- **Honest trade-off:** zero-shot Cohere Nano is *worse* than zero-shot whisper-small.en on KPAO (64.7% vs 57.1%) — the Cohere path only pays off **after** LoRA fine-tuning + hotwords, whereas the Whisper line was usable out of the box.
+- **Licensing:** Cohere base is Apache 2.0; combined with the LDC-free v7 dataset (§4.4), the product line is cleanly distributable.
+
 - **Training Workflow (Apple Silicon MacBook M5, 64GB Unified Memory):**
   - Train standard **FP32 LoRA** with Hugging Face `peft` on PyTorch **MPS** (~4–8 GB RAM usage, `dataloader_num_workers=0`).
   - *Important:* Skip NVIDIA-only `bitsandbytes` QLoRA.
-  - Expected training time: **~15–30 minutes** for a 5-hour dataset.
-  - Merge LoRA adapters directly into the base weights via `merge_and_unload()` (**zero runtime latency penalty**), then convert to `whisper.cpp` GGML format and quantize to **`Q5_1`**.
+  - **Freeze BatchNorm running statistics** (`momentum=0.0`) during training: the Cohere encoder has 24 BatchNorms whose running stats drift during training and corrupt merged exports (adapters carry weights only, base+adapter uses pristine stats) — observed 0.66 vs 1.12 eval loss before the fix.
+  - Expected training time: v7 (1,004 clips / 67.5 min) trained + evaluated + exported in **< 30 minutes** on MPS; scale linearly with dataset size (~15–30 min per hour of audio).
+  - Merge LoRA adapters directly into the base weights via `merge_and_unload()` (**zero runtime latency penalty**), convert to GGUF via the CrispASR converter (`scripts/convert-cohere-asr-v2-to-gguf.py`), and quantize to **`q8_0`** (the deployment artifact).
 
 ### 4.4 Dataset Strategy & Formatting Rules
 - **Data Sourcing:**
   - Download local US FAA archived MP3s from **LiveATC.net** covering target airports and approach facilities.
   - *Why not public corpora alone:* Pure US FAA datasets like **ATC0 (`LDC94S14A`)** require an LDC license, while free Hugging Face datasets (`jacktol/ATC-ASR-Dataset` [8,120 rows], superseding `jacktol/atc-dataset` [14,795 rows]) come primarily from European/international airspace (UWB-ATCC + ATCO2).
+  - *Licensing enforcement (v7):* an earlier release line (v4/v5) inadvertently staged 400 LDC94S14A clips into the train split. **`releases/atc_lora_dataset_v7/` removes them** (1,004 train / 266 test), making the product line license-clean; v4/v5/v6 artifacts are license-encumbered and must not be redistributed.
 - **Volume Targets:**
   - **Minimum Viable Adaptation (PoC):** **1.5 – 3 hours** (~1,000 – 2,500 clips of 3–6 seconds each).
   - **Recommended Sweet Spot:** **5 – 10 hours** (~3,500 – 8,000 clips).
+  - **Actual v7:** 1,004 train clips / 67.5 min + 266-clip held-out test — below the PoC target but sufficient to validate the pipeline end-to-end; scaling toward the sweet spot remains a Milestone 3 goal.
 - **Auto-Labeling Pipeline:**
   1. Slice LiveATC MP3s into 16 kHz mono WAVs using Silero VAD (`silero-vad[audio,onnx-cpu]`).
   2. Generate draft transcripts via `faster-whisper` (`int8`, `beam_size=5`, `vad_filter=False`, `condition_on_previous_text=False`) using `large-v3` or an aviation-tuned teacher converted with `ct2-transformers-converter`:
@@ -190,56 +211,50 @@ flowchart LR
 ## 5. Proof of Concept (PoC) Plan — Desktop-First Validation
 
 ### Objective
-Validate US FAA transcription quality and latency on a **MacBook M5** using the **exact quantized `Q5_1` `whisper.cpp` weights** intended for the Raspberry Pi 5 *before* purchasing hardware or building the UI.
+Validate US FAA transcription quality and latency on a **MacBook M5** using the **exact quantized GGUF weights** intended for the Raspberry Pi 5 *before* purchasing hardware or building the UI.
 
-### Execution Phases
-1. **Phase 1 — Collect & Prepare Dataset:**
-   - Download 1–2+ hours of local US LiveATC archive MP3s for training, plus audio from a **separate recording day/session** for the 15% held-out test split.
-   - Run the Silero VAD + `faster-whisper` auto-labeling pipeline to generate 16 kHz WAV clips and `metadata.csv`.
-   - Audit and normalize transcripts (consistent digits, verified callsigns, no bracket tags).
-2. **Phase 2 — Establish Baselines:**
-   - Quantize vanilla `openai/whisper-small.en` to `Q5_1` and benchmark on the separate-day held-out test set.
-   - Optionally benchmark existing checkpoints (`jeffreysuu/whisper-atc-finetuned`, `cody-li/ft_wspr_sm_jt_64_128_fold1`) for comparison.
-3. **Phase 3 — Train, Merge & Quantize LoRA:**
-   - Fine-tune `openai/whisper-small.en` via FP32 LoRA (`peft`) on PyTorch MPS.
-   - Merge adapters (`merge_and_unload()`) and convert/quantize to `whisper.cpp` GGML **`Q5_1`** (~190 MB).
-4. **Phase 4 — End-to-End Streaming Replay:**
-   - Feed held-out unsegmented LiveATC recordings through the live Silero VAD -> `whisper.cpp` (`Q5_1`) pipeline with `--initial-prompt` to simulate real cockpit segmentation and latency.
+### Status: desktop validation COMPLETE (v7, 2026-12)
+Executed against the frozen KPAO/E16 benchmarks and the 266-clip v5-test split with the CrispASR runtime; the Pi 5 hardware build (Milestone 2) is the remaining gate.
 
-### PoC Go / No-Go Exit Criteria
-The PoC passes and unlocks UI + hardware investment only if all criteria are met on the **separate-day held-out test set**:
-- **Callsign Recognition Accuracy:** **> 85%** on US GA/commercial callsigns.
-- **Numeric Integrity:** **Zero digit transpositions** on critical clearance numbers (altitudes, headings, squawk codes, runways, frequencies, altimeter settings).
-- **Silence / Static Gating:** **Zero silence or static hallucinations** when gated by Silero VAD.
-- **Usability:** Transcript readability and latency validate proceeding to UI and Raspberry Pi 5 hardware build.
+### Execution Phases (as executed)
+1. **Phase 1 — Collect & Prepare Dataset:** LiveATC archives + cockpit intercom recordings → Silero VAD slicing → jeffreysuu teacher drafts → human audit → normalized AudioFolder releases (v1 → v7; v7 = license-clean, LDC-free).
+2. **Phase 2 — Establish Baselines:** frozen gold sets with per-model baseline reports (`benchmarks/*/baselines/`), both scoring methodologies (raw + ATC-harmonized), including the Whisper-line and zero-shot references in §4.3.1.
+3. **Phase 3 — Train, Merge & Quantize LoRA:** Cohere Nano FP32 LoRA on MPS (BatchNorm stats frozen) → merge → GGUF `q8_0`.
+4. **Phase 4 — End-to-End Replay:** held-out clips through the CrispASR + hotword + post-normalize pipeline, with the location overlay generated from the benchmark airport's own coordinates (airport-conditioned runs labeled separately from frozen generic-vocab baselines).
+
+### PoC Go / No-Go Exit Criteria (current v7 status)
+- **Callsign Recognition Accuracy:** target **> 85%** — E16: **94.4% ✅**; KPAO: 40.9% ❌ (real-archive tower/ground audio is the hardest domain; remaining errors cluster on noisy-ground callsign digits).
+- **Numeric Integrity:** target **zero digit transpositions** on critical clearance numbers — ❌ not met (number-error rate 15.7–18.8% with the full hotword stack, down from 25–31%; KPAO number talk remains the top error cluster).
+- **Silence / Static Gating:** ✅ no silence hallucinations observed; the Cohere path's failure mode (repetition loops on degraded audio) is contained by the default-on degeneration guard (zero false positives across 266 test clips).
+- **Usability:** 0.12–0.14 s/clip inference (Metal) — ✅ large latency headroom; the Pi 5 CPU figure is pending hardware verification.
 
 ---
 
 ## 6. Future Milestone Plans (Roadmap)
 
-### Milestone 0 — Desktop PoC & Model Validation
-- Build LiveATC dataset slicing/auto-labeling scripts, train `whisper-small.en` LoRA on MacBook M5, quantize to `Q5_1`, and pass all PoC Go/No-Go exit criteria.
+### Milestone 0 — Desktop PoC & Model Validation ✅ DONE (v7, 2026-12)
+- LiveATC dataset slicing/auto-labeling pipeline built and exercised (releases v1 → v7); Cohere Transcribe 2 Nano LoRA trained on MacBook M5, exported to GGUF `q8_0`; validated on frozen KPAO/E16 benchmarks (decision record §4.3.1). The original `whisper-small.en` + `Q5_1` scope was superseded by the measured Cohere bake-off; exit-criteria status in §5.
 
 ### Milestone 1 — Desktop Live-Caption UI & Regex Parser
 - Build the high-contrast cockpit kiosk UI (`PyQt6` or Chromium `--kiosk` web app) on macOS.
 - Implement Python `regex` entity highlighting for tail numbers, altitudes, headings, runways, squawks, and frequencies.
-- Add configurable airport/callsign `--initial-prompt` profiles and day/night themes; test against live and archived LiveATC streams.
+- Add hotword profile management (generic + aircraft/airline lists + GPS-generated airport overlays via `scripts/find_airports.py`) and day/night themes; test against live and archived LiveATC streams.
 
 ### Milestone 2 — Raspberry Pi 5 Hardware Bring-Up & Ground Test
 - Procure and assemble the MVP BOM: Raspberry Pi 5 (8GB) + Active Cooler, Waveshare 7" DSI display, Wirenest 3.5mm adapter, Kopul GLI-35 isolator, and StarTech USB audio adapter.
-- Port the Silero VAD + `whisper.cpp` (`Q5_1`) + UI stack to Raspberry Pi OS 64-bit.
-- Verify on-device performance targets: **~1.5–2.5s** transcription per 5s clip, thermal stability under sustained load, and clean 5V/5A USB-C PD power behavior.
+- Port the CrispASR (Linux ARM64 CPU build) + hotword + UI stack to Raspberry Pi OS 64-bit.
+- Verify on-device performance targets: **~2–4 s** transcription per 5 s clip (projected; unverified on physical hardware), thermal stability under sustained load, and clean 5V/5A USB-C PD power behavior.
 - Conduct in-aircraft **ground engine-run test** to verify zero alternator whine, zero audio clipping, and zero headset impedance/volume degradation.
 
 ### Milestone 3 — Cockpit Enclosure, Flight Testing & Real-Audio Fine-Tuning
 - Design/build a compact cockpit-mountable enclosure with passive/active cooling airflow and a sunlight glare hood.
-- Record real in-flight headset-tap audio (with pilot consent/safety pilot) and expand the LoRA training dataset to **5–10 hours** to adapt to genuine cockpit intercom acoustics and engine noise.
+- Record real in-flight headset-tap audio (with pilot consent/safety pilot) and expand the training dataset toward **5–10 hours** (v7 stands at 67.5 min) to adapt to genuine cockpit intercom acoustics and engine noise; keep every release license-clean (no LDC material).
 - Iterate on typography, contrast, and touch ergonomics based on VFR/IFR flight-test feedback.
 
 ### Milestone 4 — Optional AI HAT+ 2 & Smart Cockpit Extensions
-- Evaluate adding the **Raspberry Pi AI HAT+ 2 (Hailo-10H)** to offload Whisper (<15% CPU, <1s latency) and run a concurrent 3B quantized LLM (**Qwen 2.5 3B / Llama 3.2 3B / Phi-4-mini**) for structured flight strips and phonetic error correction.
+- Evaluate adding the **Raspberry Pi AI HAT+ 2 (Hailo-10H)** only for a concurrent 3B quantized LLM (**Qwen 2.5 3B / Llama 3.2 3B / Phi-4-mini**) for structured flight strips and phonetic error correction — the NPU does not accelerate CrispASR GGUF inference, so STT offload would require a different engine.
 - Explore value-add features:
-  - Automatic airport/facility `--initial-prompt` switching via GPS location.
+  - Automatic airport/facility hotword-overlay switching via GPS location (prototype already exists: `scripts/find_airports.py`).
   - Local flight transcript & audio clip logging for post-flight debriefs.
   - ATIS / AWOS broadcast parsing into structured weather cards.
   - RX (controller) vs. TX (ownship PTT) speaker separation.
@@ -259,6 +274,9 @@ The PoC passes and unlocks UI + hardware investment only if all criteria are met
 | **Thermal Throttling & Sunlight Glare** | Screen unreadable in direct sun; Pi throttles in warm cockpit | Require 500+ nit display with glare hood; pair Pi 5 Active Cooler with ventilated enclosure. |
 | **Sudden Avionics Master Power-Off** | SD card filesystem corruption on abrupt power loss | Configure read-only root filesystem (overlayFS) or add a compact supercapacitor/UPS graceful shutdown circuit. |
 | **Pilot Over-Reliance on Captions** | Transcription errors (e.g., wrong digit) acted upon without verification | Position strictly as secondary aid; enforce high-contrast disclaimers and zero-transposition PoC gate. |
+| **Hotword vocabulary quality** | Irrelevant or stale hotwords degrade greedy decoding (measured: filler vocabulary added trie noise; the runtime cannot cap list size but quality is the limit) | Curated generic lists only (`config/*.txt`); GPS overlays restricted to real airport facilities (heliports excluded by default); Title Case enforced; degeneration guard catches loop failures. |
+| **Small-benchmark noise** | 20–28 clip frozen suites swing several WER points run-to-run (MPS nondeterminism) | Dual scoring methodologies (raw + ATC-harmonized), per-clip diffs for config comparisons, and no single-run decisions. |
+| **LDC license exposure (historical — resolved in v7)** | v4/v5/v6 artifacts contain LDC94S14A-derived audio/transcripts and are not redistributable | v7 dataset is LDC-free; encumbered releases/artifacts quarantined from distribution; new data sourcing screened for licensing before staging. |
 
 ### Open Decisions for Preparation Phase
 1. **Cockpit Power Verification:** Confirm whether the target aircraft's built-in USB-C PD port supports **5V/5A (27W)** required for full-power Pi 5 operation.

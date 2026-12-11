@@ -1,20 +1,20 @@
-"""Pluggable transcriber factory and exports."""
+"""Pluggable transcriber factory and exports.
+
+Backend imports are lazy so that selecting one backend never requires the
+heavy dependencies of the others (e.g. the Cohere backend needs a
+transformers 5.x environment while the Whisper training stack stays on 4.x).
+"""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from atcaption.transcribers.base import TranscriptResult, Transcriber
-from atcaption.transcribers.faster_whisper_backend import FasterWhisperTranscriber
-from atcaption.transcribers.gemini_backend import GeminiAudioTranscriber
-from atcaption.transcribers.whisper_cpp_backend import WhisperCppTranscriber
 
 __all__ = [
-    "FasterWhisperTranscriber",
-    "GeminiAudioTranscriber",
     "TranscriptResult",
     "Transcriber",
-    "WhisperCppTranscriber",
     "create_transcriber",
 ]
 
@@ -26,10 +26,16 @@ def create_transcriber(
     device: str = "cpu",
     compute_type: str = "int8",
     beam_size: int = 5,
+    transcript_mode: str = "verbatim",
+    hotwords: str | None = None,
+    hotwords_file: Path | None = None,
+    hotwords_files: Sequence[Path] | None = None,
 ) -> Transcriber:
     """Instantiate a transcription backend by name."""
     normalized = backend.strip().lower()
     if normalized == "faster-whisper":
+        from atcaption.transcribers.faster_whisper_backend import FasterWhisperTranscriber
+
         return FasterWhisperTranscriber(
             model=model,
             models_dir=models_dir,
@@ -38,7 +44,35 @@ def create_transcriber(
             beam_size=beam_size,
         )
     if normalized == "gemini":
+        from atcaption.transcribers.gemini_backend import GeminiAudioTranscriber
+
         return GeminiAudioTranscriber(model=model)
     if normalized == "whisper-cpp":
+        from atcaption.transcribers.whisper_cpp_backend import WhisperCppTranscriber
+
         return WhisperCppTranscriber(model=model, beam_size=beam_size)
-    raise ValueError(f"Unsupported backend '{backend}'. Expected one of: faster-whisper, gemini, whisper-cpp")
+    if normalized == "moonshine":
+        from atcaption.transcribers.moonshine_backend import MoonshineTranscriber
+
+        return MoonshineTranscriber(model=model, device=device, beam_size=beam_size)
+    if normalized in ("cohere-transcribe", "cohere"):
+        from atcaption.transcribers.cohere_backend import CohereTranscribeTranscriber
+
+        return CohereTranscribeTranscriber(
+            model=model, device=device, beam_size=beam_size, transcript_mode=transcript_mode
+        )
+    if normalized == "crispasr":
+        from atcaption.transcribers.crispasr_backend import CrispAsrTranscriber
+
+        return CrispAsrTranscriber(
+            model=model,
+            beam_size=beam_size,
+            transcript_mode=transcript_mode,
+            hotwords=hotwords,
+            hotwords_file=hotwords_file,
+            hotwords_files=hotwords_files,
+        )
+    raise ValueError(
+        f"Unsupported backend '{backend}'. Expected one of: "
+        "faster-whisper, gemini, whisper-cpp, moonshine, cohere-transcribe, crispasr"
+    )

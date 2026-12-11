@@ -25,7 +25,7 @@ from atcaption.eval import (
     write_eval_json,
 )
 from atcaption.metadata import get_prompt_for_airport
-from atcaption.normalize import normalize_transcript
+from atcaption.normalize import normalize_transcript, post_normalize_transcript
 from atcaption.packager import package_dataset
 from atcaption.segmenter import SegmenterConfig, segment_audio_files, segment_raw_directory
 from atcaption.transcribers import create_transcriber
@@ -96,6 +96,18 @@ def _cmd_segment(args: argparse.Namespace) -> None:
         )
 
 
+def _resolve_beam_size(beam_size: int | None, backend: str | None) -> int:
+    """Per-backend beam default.
+
+    CrispASR defaults to greedy (1): hotword biasing is disabled under beam
+    search, and greedy is ~2x faster with ~0 WER cost for Cohere CT2. Other
+    backends keep the historical beam-5 default.
+    """
+    if beam_size is not None:
+        return beam_size
+    return 1 if (backend or "").strip().lower() == "crispasr" else 5
+
+
 def _cmd_transcribe(args: argparse.Namespace) -> None:
     if not args.manifest.exists():
         raise FileNotFoundError(f"Manifest not found: {args.manifest}")
@@ -151,7 +163,9 @@ def _cmd_transcribe(args: argparse.Namespace) -> None:
         models_dir=args.models_dir,
         device=args.device,
         compute_type=args.compute_type,
-        beam_size=args.beam_size,
+        beam_size=_resolve_beam_size(args.beam_size, args.backend),
+        hotwords=args.hotwords,
+        hotwords_files=args.hotwords_file,
     )
 
     write_mode = "a" if (args.resume and out_csv.exists() and existing_rows) else "w"
@@ -169,7 +183,7 @@ def _cmd_transcribe(args: argparse.Namespace) -> None:
 
             prompt = get_prompt_for_airport(row["airport"], custom_prompt=args.prompt)
             result = transcriber.transcribe(wav_path, prompt=prompt)
-            norm = normalize_transcript(result.text)
+            norm = post_normalize_transcript(result.text) if args.post_normalize else normalize_transcript(result.text)
             if norm:
                 non_empty += 1
             latencies.append(result.latency_sec)
@@ -313,8 +327,12 @@ def _cmd_eval(args: argparse.Namespace) -> None:
             models_dir=args.models_dir,
             device=args.device,
             compute_type=args.compute_type,
-            beam_size=args.beam_size,
+            beam_size=_resolve_beam_size(args.beam_size, args.backend),
             save_pred=args.save_pred,
+            transcript_mode=args.transcript_mode,
+            hotwords=args.hotwords,
+            hotwords_files=args.hotwords_file,
+            post_normalize=args.post_normalize,
         )
     else:
         report = evaluate_predictions(gold_csv=args.gold, pred_csv=args.pred)
@@ -340,10 +358,21 @@ def _cmd_train(args: argparse.Namespace) -> None:
         lora_r=args.lora_r,
         lora_alpha=args.lora_alpha,
         lora_dropout=args.lora_dropout,
+        lora_targets=(
+            [t.strip() for t in args.lora_targets.split(",") if t.strip()]
+            if args.lora_targets
+            else None
+        ),
         seed=args.seed,
+        language=args.language,
+        transcript_mode=args.transcript_mode,
+        max_clip_sec=args.max_clip_sec,
         export_ggml=not args.no_export_ggml,
         quantize=args.quantize,
         export_ct2=args.export_ct2,
+        export_gguf=args.export_gguf,
+        gguf_quantize=args.gguf_quantize,
+        crispasr_dir=args.crispasr_dir,
     )
     train_lora(
         config=cfg,
@@ -407,7 +436,11 @@ def build_parser() -> argparse.ArgumentParser:
     # transcribe
     p_tr = subparsers.add_parser("transcribe", help="Run a pluggable transcription backend over segmented clips")
     p_tr.add_argument("--manifest", type=Path, default=Path("staging/segments_manifest.csv"))
-    p_tr.add_argument("--backend", required=True, choices=["faster-whisper", "gemini", "whisper-cpp"])
+    p_tr.add_argument(
+        "--backend",
+        required=True,
+        choices=["faster-whisper", "gemini", "whisper-cpp", "moonshine", "cohere-transcribe", "crispasr"],
+    )
     p_tr.add_argument("--model", required=True, help="HF repo ID, CT2 path, Whisper size, or Gemini model name")
     p_tr.add_argument("--out", type=Path, default=None, help="Output draft CSV path")
     p_tr.add_argument("--airport", action="append", help="Filter clips by airport code (repeatable)")
@@ -422,7 +455,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_tr.add_argument("--models-dir", type=Path, default=Path("models"), help="Cache directory for CT2 models")
     p_tr.add_argument("--device", type=str, default="cpu", help="faster-whisper device (cpu/auto)")
     p_tr.add_argument("--compute-type", type=str, default="int8", help="faster-whisper compute/quantization type")
-    p_tr.add_argument("--beam-size", type=int, default=5)
+    p_tr.add_argument("--beam-size", type=int, default=None,
+                      help="Beam width (default: 1 for crispasr - hotwords require greedy; 5 otherwise)")
+    p_tr.add_argument("--hotwords", type=str, default=None,
+                      help="Comma-separated hotwords for CrispASR greedy decoding biasing")
+    p_tr.add_argument("--hotwords-file", type=Path, action="append", default=None,
+                      help="Hotword file(s), one phrase per line (CrispASR; requires --beam-size 1). "
+                           "Repeatable: files are concatenated (e.g. generic ATC base + airport overlay)")
+    p_tr.add_argument("--post-normalize", action="store_true",
+                      help="Apply the production output post-processor (ATC spoken-number conversion + "
+                           "known mishearing fixes, lowercased) to normalized_transcription; "
+                           "draft_transcription stays raw")
 
     # captions
     p_cap = subparsers.add_parser(
@@ -470,7 +513,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval = subparsers.add_parser("eval", help="Score predictions or run live backend eval against audited gold CSV")
     p_eval.add_argument("--gold", type=Path, required=True, help="Audited gold CSV (*_audited.csv)")
     p_eval.add_argument("--pred", type=Path, default=None, help="Existing prediction CSV (omit to score gold's draft)")
-    p_eval.add_argument("--backend", choices=["faster-whisper", "gemini", "whisper-cpp"], default=None, help="Run backend live")
+    p_eval.add_argument("--backend", choices=["faster-whisper", "gemini", "whisper-cpp", "moonshine", "cohere-transcribe", "crispasr"], default=None, help="Run backend live")
     p_eval.add_argument("--model", type=str, default=None, help="Model ID/size when --backend is set")
     p_eval.add_argument("--airport", type=str, default=None, help="Airport code for prompt lookup (e.g., E16, KPAO)")
     p_eval.add_argument("--prompt", type=str, default=None, help="Custom prompt override for live eval")
@@ -478,20 +521,41 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--models-dir", type=Path, default=Path("models"), help="Cache directory for CT2 models")
     p_eval.add_argument("--device", type=str, default="cpu")
     p_eval.add_argument("--compute-type", type=str, default="int8")
-    p_eval.add_argument("--beam-size", type=int, default=5)
+    p_eval.add_argument("--beam-size", type=int, default=None,
+                        help="Beam width (default: 1 for crispasr - hotwords require greedy; 5 otherwise)")
+    p_eval.add_argument(
+        "--transcript-mode", type=str, default="verbatim",
+        help="Cohere Transcribe output mode: verbatim or clean (Cohere backends; ignored by others)",
+    )
+    p_eval.add_argument(
+        "--hotwords", type=str, default=None,
+        help="Comma-separated hotwords for CrispASR greedy decoding biasing (cohere_v2 GGUF)",
+    )
+    p_eval.add_argument(
+        "--hotwords-file", type=Path, action="append", default=None,
+        help="Hotword file(s), one phrase per line (CrispASR; requires --beam-size 1). "
+             "Repeatable: files are concatenated (e.g. generic ATC base + airport overlay)",
+    )
+    p_eval.add_argument("--post-normalize", action="store_true",
+                        help="Apply the production output post-processor (ATC spoken-number conversion + "
+                             "known mishearing fixes, lowercased) to live transcripts before scoring/saving; "
+                             "metrics are unchanged (the scorer harmonizes symmetrically)")
     p_eval.add_argument("--save-pred", type=Path, default=None, help="Optional path to save live eval CSV")
     p_eval.add_argument("--json-out", type=Path, default=None, help="Optional path to save JSON evaluation report")
     p_eval.add_argument("--show-errors", type=int, default=10, help="Number of worst-WER clips to print")
     p_eval.set_defaults(func=_cmd_eval)
 
     # train
-    p_trn = subparsers.add_parser("train", help="Fine-tune Whisper LoRA on Apple Silicon MPS and export GGML Q5_1")
+    p_trn = subparsers.add_parser(
+        "train", help="Fine-tune Whisper or Cohere Transcribe 2 LoRA on Apple Silicon MPS and export"
+    )
     p_trn.add_argument("--dataset-dir", type=Path, default=None, help="Packaged Hugging Face AudioFolder directory")
     p_trn.add_argument("--train-csv", type=Path, action="append", help="Audited CSV(s) for training (repeatable)")
     p_trn.add_argument("--eval-csv", type=Path, action="append", help="Optional audited CSV(s) for held-out eval")
     p_trn.add_argument("--staging-dir", type=Path, default=None, help="Staging root containing wavs/ (auto-inferred)")
-    p_trn.add_argument("--base-model", type=str, default="openai/whisper-small.en")
-    p_trn.add_argument("--out-dir", type=Path, required=True, help="Output directory for adapter, merged HF, and GGML")
+    p_trn.add_argument("--base-model", type=str, default="openai/whisper-small.en",
+                        help="Base checkpoint; family auto-detected (whisper* or cohere_asr_v2)")
+    p_trn.add_argument("--out-dir", type=Path, required=True, help="Output directory for adapter, merged HF, and exports")
     p_trn.add_argument("--epochs", type=float, default=3.0)
     p_trn.add_argument("--max-steps", type=int, default=-1, help="Override epoch count with fixed step cap (for smoke tests)")
     p_trn.add_argument("--batch-size", type=int, default=8)
@@ -501,10 +565,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_trn.add_argument("--lora-r", type=int, default=64)
     p_trn.add_argument("--lora-alpha", type=int, default=128)
     p_trn.add_argument("--lora-dropout", type=float, default=0.05)
+    p_trn.add_argument("--lora-targets", type=str, default=None,
+                        help="Comma-separated LoRA target module suffixes (default: family attention projections)")
     p_trn.add_argument("--seed", type=int, default=42)
-    p_trn.add_argument("--no-export-ggml", action="store_true", help="Skip GGML/quantized export after merging")
+    p_trn.add_argument("--language", type=str, default="en", help="Cohere prompt language code")
+    p_trn.add_argument("--transcript-mode", type=str, default="clean", choices=["verbatim", "clean"],
+                        help="Cohere prompt transcript mode")
+    p_trn.add_argument("--max-clip-sec", type=float, default=35.0,
+                        help="Drop clips longer than this for Cohere bases (processor chunking); 0 disables")
+    p_trn.add_argument("--no-export-ggml", action="store_true", help="Skip GGML/quantized export after merging (Whisper)")
     p_trn.add_argument("--quantize", type=str, default="q5_1", help="GGML quantization type (e.g., q5_1, q8_0, none)")
-    p_trn.add_argument("--export-ct2", action="store_true", help="Also export CTranslate2 int8 directory")
+    p_trn.add_argument("--export-ct2", action="store_true", help="Also export CTranslate2 int8 directory (Whisper)")
+    p_trn.add_argument("--export-gguf", action="store_true", help="Export CrispASR GGUF f16 + quantized (Cohere)")
+    p_trn.add_argument("--gguf-quantize", type=str, default="q8_0", help="GGUF quantization type (e.g., q8_0, q6_k, none)")
+    p_trn.add_argument("--crispasr-dir", type=Path, default=Path("models/crispasr"),
+                        help="Directory containing crispasr-quantize for GGUF quantization")
     p_trn.set_defaults(func=_cmd_train)
 
     # export
