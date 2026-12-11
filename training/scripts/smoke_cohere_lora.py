@@ -23,7 +23,7 @@ import torch
 
 MODEL_ID = "CohereLabs/cohere-transcribe-2.0-nano"
 ADAPTER_DIR = Path("models/lora_cohere_smoke")
-AUDIO_CANDIDATES = sorted(Path("processed").glob("*.opus"))[:3]
+AUDIO_CANDIDATES = sorted(Path("training/processed").glob("*.opus"))[:3]
 SLICE_OFFSETS = [30, 90, 180, 300, 600]
 SLICE_SEC = 8
 

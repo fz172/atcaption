@@ -15,6 +15,33 @@ _LIVEATC_STEM_RE = re.compile(
 )
 
 
+# Canonical column schema for the draft / dataset CSV that flows through the
+# whole pipeline (transcribe -> audit -> package -> eval). Shared because both
+# the production ``transcribe`` command (src/atcaption) and the training-side
+# eval/captions modules (training/) read and write this schema.
+DRAFT_FIELDNAMES = [
+    "clip_id",
+    "wav_path",
+    "source_file",
+    "airport",
+    "facility",
+    "recording_date",
+    "utc_time",
+    "start_ms",
+    "end_ms",
+    "duration_sec",
+    "backend",
+    "model_id",
+    "draft_transcription",
+    "normalized_transcription",
+    "avg_logprob",
+    "no_speech_prob",
+    "compression_ratio",
+    "latency_sec",
+    "audit_status",
+]
+
+
 @dataclass(frozen=True)
 class ArchiveMeta:
     """Parsed metadata from a LiveATC archive filename."""

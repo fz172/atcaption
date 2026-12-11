@@ -11,25 +11,33 @@ shared scoring path. Two methodologies exist in this repo:
 Usage (from the repo root):
 
     # v6 model's own output, frozen-baseline methodology
-    .venv-cohere/bin/python scripts/rescore_pred.py \
-        --gold benchmarks/liveatc_kpao/gold.csv \
-        --pred benchmarks/liveatc_kpao/baselines/atc_v6_cohere_q8_clean_kpao.csv \
+    .venv-cohere/bin/python training/scripts/rescore_pred.py \
+        --gold training/benchmarks/liveatc_kpao/gold.csv \
+        --pred training/benchmarks/liveatc_kpao/baselines/atc_v6_cohere_q8_clean_kpao.csv \
         --raw \
-        --json-out benchmarks/liveatc_kpao/baselines/atc_v6_cohere_q8_clean_kpao.json
+        --json-out training/benchmarks/liveatc_kpao/baselines/atc_v6_cohere_q8_clean_kpao.json
 
     # same predictions, with ATC post-processing scored in (default)
-    .venv-cohere/bin/python scripts/rescore_pred.py \
-        --gold benchmarks/liveatc_kpao/gold.csv \
-        --pred benchmarks/liveatc_kpao/baselines/atc_v6_cohere_q8_clean_kpao.csv \
-        --json-out benchmarks/liveatc_kpao/baselines/normalized/atc_v6_cohere_q8_clean_kpao.json
+    .venv-cohere/bin/python training/scripts/rescore_pred.py \
+        --gold training/benchmarks/liveatc_kpao/gold.csv \
+        --pred training/benchmarks/liveatc_kpao/baselines/atc_v6_cohere_q8_clean_kpao.csv \
+        --json-out training/benchmarks/liveatc_kpao/baselines/normalized/atc_v6_cohere_q8_clean_kpao.json
 """
 
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
-from atcaption.eval import atc_normalization, evaluate_predictions, format_eval_report, write_eval_json
+# Make the repo-root ``training`` package and the local ``src`` importable when
+# run directly (training/scripts/rescore_pred.py -> training -> repo root).
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (str(_REPO_ROOT), str(_REPO_ROOT / "src")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from training.eval import atc_normalization, evaluate_predictions, format_eval_report, write_eval_json
 
 
 def main() -> None:

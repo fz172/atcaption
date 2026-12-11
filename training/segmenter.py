@@ -95,7 +95,7 @@ def segment_audio_files(
     audio_files: list[Path],
     out_dir: Path,
     config: SegmenterConfig | None = None,
-    processed_dir: Path | None = Path("processed"),
+    processed_dir: Path | None = Path("training/processed"),
     append_manifest: bool = True,
 ) -> list[dict[str, str | int | float]]:
     """Decode audio files, slice speech segments with Silero VAD, and write staging manifest."""
@@ -241,7 +241,7 @@ def segment_raw_directory(
     out_dir: Path,
     config: SegmenterConfig | None = None,
     airports: set[str] | None = None,
-    processed_dir: Path | None = Path("processed"),
+    processed_dir: Path | None = Path("training/processed"),
     append_manifest: bool = True,
 ) -> list[dict[str, str | int | float]]:
     """Scan raw_dir for audio files and segment them via Silero VAD."""

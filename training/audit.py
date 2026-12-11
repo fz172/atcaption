@@ -43,7 +43,7 @@ def resolve_staging_dir(
         input_csv.parent,
         input_csv.parent.parent,
         input_csv.parent.parent.parent,
-        Path("staging"),
+        Path("training/staging"),
     ]
     if sample_wav_path:
         wav_rel = Path(sample_wav_path)
@@ -194,6 +194,7 @@ class AuditSession:
             "audit_status": row.get("audit_status", "pending"),
             "avg_logprob": avg_logprob,
             "compression_ratio": row.get("compression_ratio", ""),
+            "comment": row.get("comment", ""),
         }
 
     def _summary_locked(self) -> dict[str, Any]:
@@ -544,6 +545,17 @@ _HTML_PAGE = """<!DOCTYPE html>
   .dot.approved { background: var(--green); }
   .dot.edited { background: var(--accent); }
   .dot.reject { background: var(--red); }
+  .clip-comment {
+    color: var(--amber);
+    font-size: 0.8rem;
+    width: 100%;
+    margin-top: 2px;
+  }
+  .queue-flag {
+    color: var(--amber);
+    flex-shrink: 0;
+    font-size: 0.75rem;
+  }
   footer {
     margin-top: 16px;
     background: var(--panel);
@@ -586,6 +598,7 @@ _HTML_PAGE = """<!DOCTYPE html>
         Filter:
         <select id="filterSelect">
           <option value="pending">Pending only</option>
+          <option value="flagged">Flagged (has note)</option>
           <option value="all">All clips</option>
           <option value="done">Approved / Edited</option>
           <option value="reject">Rejected</option>
@@ -625,6 +638,7 @@ _HTML_PAGE = """<!DOCTYPE html>
         <span id="clipMetaSource"></span>
         <span id="clipMetaTime"></span>
         <span id="clipMetaConf"></span>
+        <span id="clipMetaComment" class="clip-comment"></span>
       </div>
 
       <div class="audio-row">
@@ -718,6 +732,7 @@ function computeFiltered() {
   const sort = el("sortSelect").value;
   let items = state.clips.filter((c) => {
     if (filter === "pending") return c.audit_status === "pending";
+    if (filter === "flagged") return Boolean(c.comment);
     if (filter === "done") return c.audit_status === "approved" || c.audit_status === "edited";
     if (filter === "reject") return c.audit_status === "reject";
     return true;
@@ -763,10 +778,20 @@ function renderQueue() {
     span.className = "queue-id";
     span.textContent = clip.clip_id;
 
+    if (clip.comment) {
+      const flag = document.createElement("span");
+      flag.className = "queue-flag";
+      flag.textContent = "\u2691";
+      flag.title = clip.comment;
+      btn.appendChild(span);
+      btn.appendChild(flag);
+    } else {
+      btn.appendChild(span);
+    }
+
     const dot = document.createElement("span");
     dot.className = "dot " + clip.audit_status;
 
-    btn.appendChild(span);
     btn.appendChild(dot);
     list.appendChild(btn);
   }
@@ -783,6 +808,7 @@ function renderCurrentClip(shouldPlay = false) {
     el("clipMetaSource").textContent = "";
     el("clipMetaTime").textContent = "";
     el("clipMetaConf").textContent = "";
+    el("clipMetaComment").textContent = "";
     el("positionLabel").textContent = "0 / 0";
     el("transcriptInput").value = "";
     el("primaryDraftText").textContent = "";
@@ -800,6 +826,7 @@ function renderCurrentClip(shouldPlay = false) {
   el("clipMetaSource").textContent = [clip.airport, clip.facility, clip.source_file].filter(Boolean).join(" · ");
   el("clipMetaTime").textContent = (clip.timestamp_range ? clip.timestamp_range + " · " : "") + clip.duration_sec.toFixed(2) + "s";
   el("clipMetaConf").textContent = clip.avg_logprob !== null ? "logprob: " + clip.avg_logprob.toFixed(3) : "";
+  el("clipMetaComment").textContent = clip.comment ? "\u2691 " + clip.comment : "";
   el("positionLabel").textContent = (idx + 1) + " / " + state.filtered.length;
 
   const initialText = clip.final_transcription || clip.primary_draft;

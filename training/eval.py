@@ -14,8 +14,8 @@ from typing import Any
 
 from tqdm import tqdm
 
-from atcaption.audit import resolve_staging_dir
-from atcaption.metadata import get_prompt_for_airport
+from training.audit import resolve_staging_dir
+from atcaption.metadata import DRAFT_FIELDNAMES, get_prompt_for_airport
 from atcaption.normalize import normalize_atc, normalize_transcript, post_normalize_transcript
 from atcaption.transcribers import create_transcriber
 
@@ -43,28 +43,6 @@ def atc_normalization(enabled: bool):
         yield
     finally:
         set_atc_normalization(previous)
-
-DRAFT_FIELDNAMES = [
-    "clip_id",
-    "wav_path",
-    "source_file",
-    "airport",
-    "facility",
-    "recording_date",
-    "utc_time",
-    "start_ms",
-    "end_ms",
-    "duration_sec",
-    "backend",
-    "model_id",
-    "draft_transcription",
-    "normalized_transcription",
-    "avg_logprob",
-    "no_speech_prob",
-    "compression_ratio",
-    "latency_sec",
-    "audit_status",
-]
 
 _DIGIT_COMMA_RE = re.compile(r"(?<=\d),(?=\d)")
 _DIGIT_HYPHEN_RE = re.compile(r"(?<=\d)-(?=\d)")

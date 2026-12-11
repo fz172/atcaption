@@ -43,7 +43,7 @@ from transformers import (
     Seq2SeqTrainingArguments,
 )
 
-from atcaption.audit import resolve_staging_dir
+from training.audit import resolve_staging_dir
 from atcaption.normalize import normalize_transcript
 
 # peft matches target_modules by suffix; these are the attention projections of
@@ -604,7 +604,7 @@ def train_lora(
 
     if family == "whisper":
         if config.export_ggml:
-            from atcaption.export import export_hf_to_ggml, quantize_ggml
+            from training.export import export_hf_to_ggml, quantize_ggml
 
             ggml_f16 = config.out_dir / "ggml-model-f16.bin"
             print(f"Exporting merged model to GGML f16: {ggml_f16}")
@@ -619,7 +619,7 @@ def train_lora(
                 artifacts["ggml_quant_bin"] = str(ggml_quant)
 
         if config.export_ct2:
-            from atcaption.export import export_hf_to_ct2
+            from training.export import export_hf_to_ct2
 
             ct2_dir = config.out_dir / "ct2_int8"
             print(f"Exporting merged model to CTranslate2 int8: {ct2_dir}")
@@ -629,7 +629,7 @@ def train_lora(
         if config.export_ggml or config.export_ct2:
             print("NOTE: --no-export-ggml/--export-ct2 apply to Whisper bases; skipping for Cohere.")
         if config.export_gguf:
-            from atcaption.export import export_merged_cohere_to_gguf
+            from training.export import export_merged_cohere_to_gguf
 
             print(f"Exporting merged model to CrispASR GGUF (quantize={config.gguf_quantize})...")
             gguf_arts = export_merged_cohere_to_gguf(

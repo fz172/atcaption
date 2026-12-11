@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
-from atcaption.eval import DRAFT_FIELDNAMES
+from atcaption.metadata import DRAFT_FIELDNAMES
 
 _LETTER_TO_NATO = {
     "A": "alpha",

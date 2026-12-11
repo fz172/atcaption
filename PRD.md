@@ -42,7 +42,7 @@ General aviation pilots operating in busy airspace (e.g., NorCal Approach, Class
 - Domain conditioning is **inference-time hotword biasing** (Aho-Corasick logit bias under greedy decoding; swappable per invocation, no retraining), assembled from three vocabulary files:
   1. `config/atc_hotwords.txt` — generic FAA/CTAF phraseology,
   2. `config/aircraft_airlines_hotwords.txt` — ~90 aircraft types + US airline radio callsigns,
-  3. a **location overlay** generated from the device's GPS position by `scripts/find_airports.py` (K nearest airports → spoken names, e.g. `Palo Alto`, `San Martin`).
+  3. a **location overlay** generated from the device's GPS position by `frontend/tools/find_airports.py` (K nearest airports → spoken names, e.g. `Palo Alto`, `San Martin`).
 - Standardize transcript output to **numeric digits** (`270`, `29.92`, `135.15`, `1200`) rather than spelled-out words via the deterministic, idempotent `--post-normalize` post-processor for instant cockpit scanability.
 
 ### 2.3 Entity Highlighting & Optional LLM Parsing
@@ -167,7 +167,7 @@ Measured on the two frozen benchmarks — KPAO (LiveATC tower/ground, 20 clips) 
   - *Important:* Skip NVIDIA-only `bitsandbytes` QLoRA.
   - **Freeze BatchNorm running statistics** (`momentum=0.0`) during training: the Cohere encoder has 24 BatchNorms whose running stats drift during training and corrupt merged exports (adapters carry weights only, base+adapter uses pristine stats) — observed 0.66 vs 1.12 eval loss before the fix.
   - Expected training time: v7 (1,004 clips / 67.5 min) trained + evaluated + exported in **< 30 minutes** on MPS; scale linearly with dataset size (~15–30 min per hour of audio).
-  - Merge LoRA adapters directly into the base weights via `merge_and_unload()` (**zero runtime latency penalty**), convert to GGUF via the CrispASR converter (`scripts/convert-cohere-asr-v2-to-gguf.py`), and quantize to **`q8_0`** (the deployment artifact).
+  - Merge LoRA adapters directly into the base weights via `merge_and_unload()` (**zero runtime latency penalty**), convert to GGUF via the CrispASR converter (`training/scripts/convert-cohere-asr-v2-to-gguf.py`), and quantize to **`q8_0`** (the deployment artifact).
 
 ### 4.4 Dataset Strategy & Formatting Rules
 - **Data Sourcing:**
@@ -218,7 +218,7 @@ Executed against the frozen KPAO/E16 benchmarks and the 266-clip v5-test split w
 
 ### Execution Phases (as executed)
 1. **Phase 1 — Collect & Prepare Dataset:** LiveATC archives + cockpit intercom recordings → Silero VAD slicing → jeffreysuu teacher drafts → human audit → normalized AudioFolder releases (v1 → v7; v7 = license-clean, LDC-free).
-2. **Phase 2 — Establish Baselines:** frozen gold sets with per-model baseline reports (`benchmarks/*/baselines/`), both scoring methodologies (raw + ATC-harmonized), including the Whisper-line and zero-shot references in §4.3.1.
+2. **Phase 2 — Establish Baselines:** frozen gold sets with per-model baseline reports (`training/benchmarks/*/baselines/`), both scoring methodologies (raw + ATC-harmonized), including the Whisper-line and zero-shot references in §4.3.1.
 3. **Phase 3 — Train, Merge & Quantize LoRA:** Cohere Nano FP32 LoRA on MPS (BatchNorm stats frozen) → merge → GGUF `q8_0`.
 4. **Phase 4 — End-to-End Replay:** held-out clips through the CrispASR + hotword + post-normalize pipeline, with the location overlay generated from the benchmark airport's own coordinates (airport-conditioned runs labeled separately from frozen generic-vocab baselines).
 
@@ -238,7 +238,7 @@ Executed against the frozen KPAO/E16 benchmarks and the 266-clip v5-test split w
 ### Milestone 1 — Desktop Live-Caption UI & Regex Parser
 - Build the high-contrast cockpit kiosk UI (`PyQt6` or Chromium `--kiosk` web app) on macOS.
 - Implement Python `regex` entity highlighting for tail numbers, altitudes, headings, runways, squawks, and frequencies.
-- Add hotword profile management (generic + aircraft/airline lists + GPS-generated airport overlays via `scripts/find_airports.py`) and day/night themes; test against live and archived LiveATC streams.
+- Add hotword profile management (generic + aircraft/airline lists + GPS-generated airport overlays via `frontend/tools/find_airports.py`) and day/night themes; test against live and archived LiveATC streams.
 
 ### Milestone 2 — Raspberry Pi 5 Hardware Bring-Up & Ground Test
 - Procure and assemble the MVP BOM: Raspberry Pi 5 (8GB) + Active Cooler, Waveshare 7" DSI display, Wirenest 3.5mm adapter, Kopul GLI-35 isolator, and StarTech USB audio adapter.
@@ -254,7 +254,7 @@ Executed against the frozen KPAO/E16 benchmarks and the 266-clip v5-test split w
 ### Milestone 4 — Optional AI HAT+ 2 & Smart Cockpit Extensions
 - Evaluate adding the **Raspberry Pi AI HAT+ 2 (Hailo-10H)** only for a concurrent 3B quantized LLM (**Qwen 2.5 3B / Llama 3.2 3B / Phi-4-mini**) for structured flight strips and phonetic error correction — the NPU does not accelerate CrispASR GGUF inference, so STT offload would require a different engine.
 - Explore value-add features:
-  - Automatic airport/facility hotword-overlay switching via GPS location (prototype already exists: `scripts/find_airports.py`).
+  - Automatic airport/facility hotword-overlay switching via GPS location (prototype already exists: `frontend/tools/find_airports.py`).
   - Local flight transcript & audio clip logging for post-flight debriefs.
   - ATIS / AWOS broadcast parsing into structured weather cards.
   - RX (controller) vs. TX (ownship PTT) speaker separation.

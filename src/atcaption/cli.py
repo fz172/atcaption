@@ -9,26 +9,24 @@ from pathlib import Path
 
 from tqdm import tqdm
 
-from atcaption.audit import run_audit_server
-from atcaption.captions import (
-    caption_reference_rows,
-    normalize_caption_text,
-    parse_caption_lines,
-    write_merged_csv,
-)
-from atcaption.eval import (
-    DRAFT_FIELDNAMES,
-    evaluate_backend,
-    evaluate_predictions,
-    format_eval_report,
-    promote_benchmark,
-    write_eval_json,
-)
-from atcaption.metadata import get_prompt_for_airport
+# Shared (production + training) modules.
+from atcaption.metadata import DRAFT_FIELDNAMES, get_prompt_for_airport
 from atcaption.normalize import normalize_transcript, post_normalize_transcript
-from atcaption.packager import package_dataset
-from atcaption.segmenter import SegmenterConfig, segment_audio_files, segment_raw_directory
 from atcaption.transcribers import create_transcriber
+
+
+def _require_training() -> None:
+    """Make the dev-only ``training`` package importable for a subcommand.
+
+    Training-only subcommands (segment, captions, package, audit, eval, train,
+    export, benchmark) live in the repository-root ``training/`` package, which
+    is intentionally not part of the installable shared package. This adds the
+    repo root to ``sys.path`` so those subcommands work in a dev checkout and
+    fail loudly (not at import time) in a production install that lacks it.
+    """
+    from atcaption._training_paths import ensure_training_on_path
+
+    ensure_training_on_path()
 
 
 def _select_evenly_across_sources(rows: list[dict[str, str]], limit: int) -> list[dict[str, str]]:
@@ -63,6 +61,9 @@ def _select_evenly_across_sources(rows: list[dict[str, str]], limit: int) -> lis
 
 
 def _cmd_segment(args: argparse.Namespace) -> None:
+    _require_training()
+    from training.segmenter import SegmenterConfig, segment_audio_files, segment_raw_directory
+
     cfg = SegmenterConfig(
         vad_threshold=args.vad_threshold,
         min_speech_ms=args.min_speech_ms,
@@ -219,6 +220,14 @@ def _cmd_transcribe(args: argparse.Namespace) -> None:
 
 
 def _cmd_captions(args: argparse.Namespace) -> None:
+    _require_training()
+    from training.captions import (
+        caption_reference_rows,
+        normalize_caption_text,
+        parse_caption_lines,
+        write_merged_csv,
+    )
+
     if not args.input.exists():
         raise FileNotFoundError(f"Caption file not found: {args.input}")
 
@@ -288,6 +297,9 @@ def _cmd_compare(args: argparse.Namespace) -> None:
 
 
 def _cmd_package(args: argparse.Namespace) -> None:
+    _require_training()
+    from training.packager import package_dataset
+
     summary = package_dataset(
         input_csv=args.input,
         staging_dir=args.staging_dir,
@@ -302,6 +314,9 @@ def _cmd_package(args: argparse.Namespace) -> None:
 
 
 def _cmd_audit(args: argparse.Namespace) -> None:
+    _require_training()
+    from training.audit import run_audit_server
+
     run_audit_server(
         input_csv=args.input,
         out_csv=args.out,
@@ -314,6 +329,9 @@ def _cmd_audit(args: argparse.Namespace) -> None:
 
 
 def _cmd_eval(args: argparse.Namespace) -> None:
+    _require_training()
+    from training.eval import evaluate_backend, evaluate_predictions, format_eval_report, write_eval_json
+
     if args.backend:
         if not args.model:
             raise ValueError("--model is required when --backend is specified.")
@@ -344,7 +362,8 @@ def _cmd_eval(args: argparse.Namespace) -> None:
 
 
 def _cmd_train(args: argparse.Namespace) -> None:
-    from atcaption.train import TrainConfig, train_lora
+    _require_training()
+    from training.train import TrainConfig, train_lora
 
     cfg = TrainConfig(
         base_model=args.base_model,
@@ -384,7 +403,8 @@ def _cmd_train(args: argparse.Namespace) -> None:
 
 
 def _cmd_export(args: argparse.Namespace) -> None:
-    from atcaption.export import export_hf_to_ct2, export_hf_to_ggml, quantize_ggml
+    _require_training()
+    from training.export import export_hf_to_ct2, export_hf_to_ggml, quantize_ggml
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     use_f16 = not args.f32
@@ -403,6 +423,9 @@ def _cmd_export(args: argparse.Namespace) -> None:
 
 
 def _cmd_benchmark(args: argparse.Namespace) -> None:
+    _require_training()
+    from training.eval import promote_benchmark
+
     summary = promote_benchmark(
         input_csv=args.input,
         out_dir=args.out_dir,
@@ -418,10 +441,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     # segment
     p_seg = subparsers.add_parser("segment", help="Decode raw audio and slice speech clips with Silero VAD")
-    p_seg.add_argument("--raw-dir", type=Path, default=Path("raw"), help="Directory containing raw audio archives")
+    p_seg.add_argument("--raw-dir", type=Path, default=Path("training/raw"), help="Directory containing raw audio archives")
     p_seg.add_argument("--input-file", type=Path, action="append", help="Specific audio file(s) to segment (repeatable)")
-    p_seg.add_argument("--out-dir", type=Path, default=Path("staging"), help="Staging output directory")
-    p_seg.add_argument("--processed-dir", type=Path, default=Path("processed"), help="Move processed files here")
+    p_seg.add_argument("--out-dir", type=Path, default=Path("training/staging"), help="Staging output directory")
+    p_seg.add_argument("--processed-dir", type=Path, default=Path("training/processed"), help="Move processed files here")
     p_seg.add_argument("--keep-raw", action="store_true", help="Keep source files in raw/ after segmentation")
     p_seg.add_argument("--overwrite-manifest", action="store_true", help="Overwrite segments_manifest.csv instead of appending")
     p_seg.add_argument("--airport", action="append", help="Filter by ICAO airport code (repeatable)")
@@ -435,7 +458,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # transcribe
     p_tr = subparsers.add_parser("transcribe", help="Run a pluggable transcription backend over segmented clips")
-    p_tr.add_argument("--manifest", type=Path, default=Path("staging/segments_manifest.csv"))
+    p_tr.add_argument("--manifest", type=Path, default=Path("training/staging/segments_manifest.csv"))
     p_tr.add_argument(
         "--backend",
         required=True,
@@ -493,7 +516,7 @@ def build_parser() -> argparse.ArgumentParser:
     # package
     p_pkg = subparsers.add_parser("package", help="Package and QA-validate Hugging Face AudioFolder dataset")
     p_pkg.add_argument("--input", type=Path, required=True, help="Audited or draft CSV path")
-    p_pkg.add_argument("--staging-dir", type=Path, default=Path("staging"))
+    p_pkg.add_argument("--staging-dir", type=Path, default=Path("training/staging"))
     p_pkg.add_argument("--out-dir", type=Path, default=Path("releases/atc_lora_dataset_v1"))
     p_pkg.add_argument("--test-ratio", type=float, default=0.15)
     p_pkg.set_defaults(func=_cmd_package)

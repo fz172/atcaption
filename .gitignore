@@ -1,11 +1,19 @@
 # --- Data: audio, models, datasets (never commit) ---
-raw/
-processed/
-staging/
+# Training-data working dirs + frozen eval benchmarks live under training/
+# (see training/README.md). Benchmarks are eval-only — never trained on.
+training/raw/
+training/processed/
+training/staging/
 training_samples/
-benchmarks/
-releases/
+training/benchmarks/
 models/
+
+# Release artifacts (local only) — except the model release note, which documents
+# the final deployable artifact for the production stage.
+releases/*
+!releases/model/
+releases/model/*
+!releases/model/README.md
 
 # Generated data indexes (rebuild: scripts/build_airport_index.py)
 config/airport_coords.csv

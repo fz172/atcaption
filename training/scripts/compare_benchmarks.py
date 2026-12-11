@@ -5,9 +5,9 @@ model/benchmark pair) and prints a side-by-side table of WER, callsign
 accuracy, number error rate, exact-match rate, and average latency.
 
 Usage:
-    .venv/bin/python scripts/compare_benchmarks.py \
-        benchmarks/liveatc_kpao/baselines/*.json \
-        benchmarks/cockpit_e16/baselines/*.json
+    .venv/bin/python training/scripts/compare_benchmarks.py \
+        training/benchmarks/liveatc_kpao/baselines/*.json \
+        training/benchmarks/cockpit_e16/baselines/*.json
 """
 
 from __future__ import annotations
