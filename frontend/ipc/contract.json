@@ -1,0 +1,119 @@
+{
+  "contract": "atcaption-ipc",
+  "version": 1,
+  "updated": "2026-12-11",
+  "source_of_truth": "This file. Implementations: Python daemon frontend/daemon/src/atcaption_daemon/ipc/contract.py, Dart UI frontend/app/lib/ipc/contract.dart. Both test suites parse the samples below.",
+  "transport": "AF_UNIX stream socket, newline-delimited JSON: one UTF-8 JSON object per line; readers split on '\\n'. Encoders use compact separators and ensure_ascii=false.",
+  "envelope": {
+    "v": "int — contract version (currently 1). Receivers MUST reject frames with any other version.",
+    "type": "string — frame type. Event and command type spaces are disjoint."
+  },
+  "conventions": {
+    "timestamps": "utc_start is ISO-8601 UTC with 'Z' suffix, e.g. 2026-12-11T12:34:56Z",
+    "unknown_fields": "decoders ignore unknown fields (lenient reader); encoders emit contract fields only",
+    "null_fields": "encoders OMIT null-valued fields; decoders treat a missing optional field as null (ack.error, transcript.final.latency_ms, set_location.alt form)",
+    "booleans": "strict JSON true/false — never 0/1, never strings",
+    "directions": "events flow daemon→UI; commands flow UI→daemon; ack/state are daemon→UI replies"
+  },
+  "events": {
+    "transcript.partial": {
+      "direction": "daemon->ui",
+      "fields": {
+        "id": "string — stable message id (uuid4 hex); same id across partial→final",
+        "utc_start": "string — ISO-8601 UTC 'Z'",
+        "text": "string — in-progress text (may be empty)",
+        "is_ownship": "bool"
+      }
+    },
+    "transcript.final": {
+      "direction": "daemon->ui",
+      "fields": {
+        "id": "string",
+        "utc_start": "string — ISO-8601 UTC 'Z', transmission start",
+        "text": "string — final normalized text",
+        "is_ownship": "bool",
+        "latency_ms": "int|null — end-of-transmission → final; null when unknown"
+      }
+    },
+    "status": {
+      "direction": "daemon->ui",
+      "fields": {
+        "state": "string — one of: listening, transcribing, paused, error",
+        "detail": "string — human-readable detail (may be empty)"
+      }
+    },
+    "diagnostics": {
+      "direction": "daemon->ui",
+      "fields": {
+        "level": "string — one of: info, warn, error",
+        "msg": "string"
+      }
+    },
+    "state": {
+      "direction": "daemon->ui",
+      "fields": {
+        "rx": "string — one of: listening, transcribing, paused, error",
+        "version": "string — daemon VERSION string (git sha + model version)",
+        "settings": "object — current effective settings (location, radius_nm, callsign, squelch, logging, audio_device, font_size_pt)",
+        "messages": "array of object — recent message buffer (transcript.final payloads), oldest first"
+      },
+      "note": "sent in reply to get_state and pushed on UI (re)connect"
+    },
+    "ack": {
+      "direction": "daemon->ui",
+      "fields": {
+        "cmd": "string — the command type being acknowledged",
+        "ok": "bool",
+        "error": "string|null — reason when ok=false"
+      }
+    }
+  },
+  "commands": {
+    "set_location": {
+      "direction": "ui->daemon",
+      "fields": "exactly one of: {ident: string} | {lat: number, lon: number}",
+      "note": "rebuilds airport hotword overlay (§8); ident validated against airport index"
+    },
+    "set_hotword_radius": {
+      "direction": "ui->daemon",
+      "fields": { "nm": "number > 0" }
+    },
+    "set_squelch": {
+      "direction": "ui->daemon",
+      "fields": { "threshold": "number >= 0" }
+    },
+    "set_callsign": {
+      "direction": "ui->daemon",
+      "fields": { "tail": "string, non-empty" }
+    },
+    "set_logging": {
+      "direction": "ui->daemon",
+      "fields": { "enabled": "bool" }
+    },
+    "pause": { "direction": "ui->daemon", "fields": null },
+    "resume": { "direction": "ui->daemon", "fields": null },
+    "get_state": { "direction": "ui->daemon", "fields": null, "note": "daemon replies with a state frame" }
+  },
+  "samples": [
+    { "v": 1, "type": "transcript.partial", "id": "9f2c1a7e5b3d4c8f9e0a1b2c3d4e5f60", "utc_start": "2026-12-11T12:34:52Z", "text": "Cessna 123AB, runway", "is_ownship": false },
+    { "v": 1, "type": "transcript.final", "id": "9f2c1a7e5b3d4c8f9e0a1b2c3d4e5f60", "utc_start": "2026-12-11T12:34:52Z", "text": "Cessna 123AB, runway 32L, maintain 270.", "is_ownship": true, "latency_ms": 3120 },
+    { "v": 1, "type": "transcript.final", "id": "1a2b3c4d5e6f4a7b8c9d0e1f2a3b4c5d", "utc_start": "2026-12-11T12:35:10Z", "text": "Tower tower, Cessna 123AB, your landing is cleared.", "is_ownship": false, "latency_ms": null },
+    { "v": 1, "type": "status", "state": "listening", "detail": "alsa: hw:2,0" },
+    { "v": 1, "type": "status", "state": "paused", "detail": "" },
+    { "v": 1, "type": "status", "state": "error", "detail": "crispasr server exited (code 137); restarting" },
+    { "v": 1, "type": "diagnostics", "level": "warn", "msg": "input clipping detected (peak -0.1 dBFS)" },
+    { "v": 1, "type": "diagnostics", "level": "info", "msg": "hotword overlay rebuilt: 42 airports within 50 nm of KPAO (overlay 7)" },
+    { "v": 1, "type": "state", "rx": "listening", "version": "abc1234+model-v7", "settings": { "location": "KPAO", "location_source": "manual", "radius_nm": 50, "callsign": "N532SL", "squelch": 0.02, "logging": false, "audio_device": "plughw:2,0", "font_size_pt": 24 }, "messages": [ { "id": "1a2b3c4d5e6f4a7b8c9d0e1f2a3b4c5d", "utc_start": "2026-12-11T12:35:10Z", "text": "Tower tower, Cessna 123AB, your landing is cleared.", "is_ownship": false, "latency_ms": null } ] },
+    { "v": 1, "type": "ack", "cmd": "set_location", "ok": true, "error": null },
+    { "v": 1, "type": "ack", "cmd": "set_location", "ok": false, "error": "airport ident 'KXYZ' not found in index" },
+    { "v": 1, "type": "set_location", "ident": "KPAO" },
+    { "v": 1, "type": "set_location", "lat": 37.4611, "lon": -122.2061 },
+    { "v": 1, "type": "set_hotword_radius", "nm": 75 },
+    { "v": 1, "type": "set_squelch", "threshold": 0.035 },
+    { "v": 1, "type": "set_callsign", "tail": "N532SL" },
+    { "v": 1, "type": "set_logging", "enabled": true },
+    { "v": 1, "type": "pause" },
+    { "v": 1, "type": "resume" },
+    { "v": 1, "type": "get_state" }
+  ]
+}
