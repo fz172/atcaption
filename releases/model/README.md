@@ -25,7 +25,7 @@ from `releases/atc_lora_dataset_*` (training datasets).
 ## Reproduce / retrain
 
 ```bash
-.venv-cohere/bin/atcaption train \
+.venv-cohere/bin/atcaption-train train \
   --dataset-dir releases/atc_lora_dataset_v7 \
   --base-model CohereLabs/cohere-transcribe-2.0-nano \
   --out-dir models/runs/atc_v7_cohere \

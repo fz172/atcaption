@@ -18,16 +18,19 @@ atcaption/
 ├── docs/
 │   └── liveatc-data-harnessing.md          # Data pipeline architecture & QA design doc
 ├── src/atcaption/                          # SHARED library — installable package used by training AND production
-│   ├── cli.py                              # CLI entrypoint (transcribe + lazy-loaded training subcommands)
+│   ├── cli.py                              # Production CLI (`atcaption`): transcribe (CrispASR) only
+│   ├── manifest_jobs.py                    # Shared manifest -> draft-CSV batch runner (used by both CLIs)
 │   ├── metadata.py                         # LiveATC filename parser, radio prompt & draft-CSV schema
 │   ├── normalize.py                        # Timestamp/bracket cleanup + ATC spoken-number harmonization
 │   ├── airports.py                         # Airport index search + spoken-name derivation (hotword overlays)
-│   ├── _training_paths.py                  # sys.path bootstrap for lazy-loading the training package
 │   └── transcribers/
 │       ├── base.py                         # Pluggable Transcriber ABC & TranscriptResult
 │       ├── degeneration.py                 # Repetition-loop guard (default-on for CrispASR)
 │       └── crispasr_backend.py             # CrispASR GGUF CLI backend (product path; hotwords + guard)
-├── training/                               # TRAINING-ONLY (dev-time; see training/README.md)
+├── training/                               # TRAINING-ONLY distribution `atcaption-training` (dev-time; see training/README.md)
+│   ├── pyproject.toml                      # Second installable package; console script `atcaption-train`
+│   ├── cli.py                              # Dev CLI (`atcaption-train`): segment/transcribe/captions/compare/package/audit/eval/train/export/benchmark
+│   ├── __main__.py                         # `python -m training` alternative entry point
 │   ├── train.py                            # Apple Silicon MPS FP32 LoRA training & merging (Whisper + Cohere)
 │   ├── export.py                           # Merged HF -> GGML/Q5_1/CT2 (Whisper) or CrispASR GGUF (Cohere)
 │   ├── packager.py                         # Session-isolated Hugging Face AudioFolder packager
@@ -65,15 +68,18 @@ atcaption/
 ### Production vs. training split
 - **`src/atcaption/`** is the **shared** installable package: everything both the training pipeline and the
   production frontend need (transcript normalization, airport index, the CrispASR backend + degeneration
-  guard, the `transcribe` command). A production deploy ships only this + `config/` + `releases/model/`.
-- **`training/`** is **dev-time only** (LoRA training, export, dataset packaging, teacher backends, eval/audit).
-  It is not part of the installable package; the CLI lazy-loads it via `src/atcaption/_training_paths.py`.
+  guard, the batch transcription runner). Its CLI (`atcaption`) exposes production inference only
+  (`transcribe --backend crispasr`). A production deploy ships only this + `config/` + `releases/model/`.
+- **`training/`** is a **separate installable distribution** (`atcaption-training`, dev-time only): LoRA
+  training, export, dataset packaging, teacher backends, eval/audit, and its own CLI (`atcaption-train`).
+  The dependency runs **one way only** — `atcaption-train` imports the shared `atcaption` package; the
+  shared package never imports `training/`. Install it editable into each dev venv (see below).
 - **`frontend/`** is the **next-stage** Raspberry Pi production pipeline (see its README).
 - **`releases/model/`** holds the final deployable GGUF that production consumes.
 
 ### Training vs. Eval Separation
 - **`training/staging/`** is strictly for **training data** being prepared, transcribed, and audited.
-- **`training/benchmarks/`** holds **frozen, 100% human-audited held-out evaluation sets** (`gold.csv` + `wavs/` + `baselines/`). Once an audited session is promoted into `training/benchmarks/` via `atcaption benchmark`, remove that session's clips from `training/staging/` and never pass `training/benchmarks/` into `--train-csv`.
+- **`training/benchmarks/`** holds **frozen, 100% human-audited held-out evaluation sets** (`gold.csv` + `wavs/` + `baselines/`). Once an audited session is promoted into `training/benchmarks/` via `atcaption-train benchmark`, remove that session's clips from `training/staging/` and never pass `training/benchmarks/` into `--train-csv`.
 
 ---
 
@@ -82,22 +88,25 @@ atcaption/
 - **macOS** (Apple Silicon) with **`ffmpeg`** and **`uv`** installed (`ffmpeg` is used to decode `.mp3`/`.wav` audio streams to 16 kHz mono).
 - **Python 3.11** (managed automatically by `uv`).
 
-Two environments, because the Whisper teacher stack and the Cohere product stack need incompatible `transformers` major versions (core pin is `>=4.45,<5`):
+Two environments, because the Whisper teacher stack and the Cohere product stack need incompatible `transformers` major versions (core pin is `>=4.45,<5`). Each env gets **both** repo packages: the shared `atcaption` runtime and the dev-only `atcaption-training` pipeline (`training/` → the `atcaption-train` CLI):
 
 ```bash
-# .venv — main pipeline (Silero VAD, faster-whisper teacher, audit UI, packager; transformers 4.x)
-uv sync --python 3.11
+# .venv — main pipeline (Silero VAD, faster-whisper teacher, audit UI, packager; transformers 4.x).
+# --all-packages installs BOTH workspace packages (shared runtime + training CLI).
+uv sync --python 3.11 --all-packages
 
 # .venv-cohere — Cohere product stack (transformers 5.x): LoRA training + CrispASR/cohere eval.
-# Install the package editable without deps (the <5 pin would conflict), then add the 5.x stack.
+# Installed manually (the <5 pin would conflict): shared package editable without deps,
+# then the 5.x stack, then the training CLI (--no-deps keeps the pinned stack intact).
 uv venv .venv-cohere --python 3.11
 uv pip install -p .venv-cohere/bin/python -e . --no-deps
 uv pip install -p .venv-cohere/bin/python \
   "transformers>=5,<6" torch peft accelerate soundfile numpy safetensors huggingface-hub
+uv pip install -p .venv-cohere/bin/python -e training/ --no-deps
 
 # Optional extras (main venv)
-uv sync --python 3.11 --extra gemini      # Gemini multimodal backend (export GEMINI_API_KEY)
-uv sync --python 3.11 --extra packaging   # HF datasets for AudioFolder validation
+uv sync --python 3.11 --all-packages --extra gemini      # Gemini multimodal backend (export GEMINI_API_KEY)
+uv sync --python 3.11 --all-packages --extra packaging   # HF datasets for AudioFolder validation
 
 # CrispASR runtime binary (product STT engine; vendored at models/crispasr/, gitignored).
 # The CrispASR backend itself is stdlib-only — this binary is its only requirement.
@@ -106,8 +115,9 @@ curl -L -o /tmp/crispasr.tar.gz https://github.com/CrispStrobe/CrispASR/releases
 tar xzf /tmp/crispasr.tar.gz -C models/crispasr   # -> models/crispasr/crispasr (repo-convention path)
 
 # Verify
-uv run atcaption --help
-.venv-cohere/bin/python -c "import atcaption; print('cohere venv OK')"
+uv run atcaption --help          # production CLI: transcribe (crispasr) only
+uv run atcaption-train --help    # dev pipeline CLI: segment/transcribe/eval/train/...
+.venv-cohere/bin/atcaption-train --help
 ```
 
 ---
@@ -116,9 +126,11 @@ uv run atcaption --help
 
 The entire dataset-preparation workflow — segmentation, draft labeling, human audit,
 benchmark freezing, evaluation, and LoRA training/export — now lives in
-[training/README.md](training/README.md), along with the working-data layout
-(`training/raw/`, `training/processed/`, `training/staging/`, `training/benchmarks/`).
-Everything there is dev-only: none of it ships to the Pi.
+[training/README.md](training/README.md), driven by the **`atcaption-train`** CLI
+(separate `atcaption-training` distribution; the shared `atcaption` CLI never imports
+it). The working-data layout (`training/raw/`, `training/processed/`,
+`training/staging/`, `training/benchmarks/`) is documented there too. Everything
+there is dev-only: none of it ships to the Pi.
 
 ---
 

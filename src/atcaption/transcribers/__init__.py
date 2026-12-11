@@ -1,8 +1,12 @@
-"""Pluggable transcriber factory and exports.
+"""Pluggable transcriber factory and exports (production surface).
 
-Backend imports are lazy so that selecting one backend never requires the
-heavy dependencies of the others (e.g. the Cohere backend needs a
-transformers 5.x environment while the Whisper training stack stays on 4.x).
+The shared package provides exactly one backend: ``crispasr`` (CrispASR GGUF,
+the product STT engine). Teacher / evaluation backends (faster-whisper,
+whisper.cpp, Moonshine, Gemini, Cohere-HF) are dev-only and live in the
+``atcaption-training`` distribution — this package never imports them.
+
+Backend imports are lazy so that importing this module never pulls heavy
+dependencies (torch, transformers, ...) until a backend is actually built.
 """
 
 from __future__ import annotations
@@ -16,7 +20,22 @@ __all__ = [
     "TranscriptResult",
     "Transcriber",
     "create_transcriber",
+    "resolve_beam_size",
 ]
+
+PRODUCTION_BACKENDS = ("crispasr",)
+
+
+def resolve_beam_size(beam_size: int | None, backend: str | None) -> int:
+    """Per-backend beam default.
+
+    CrispASR defaults to greedy (1): hotword biasing is disabled under beam
+    search, and greedy is ~2x faster with ~0 WER cost for Cohere CT2. Other
+    backends keep the historical beam-5 default.
+    """
+    if beam_size is not None:
+        return beam_size
+    return 1 if (backend or "").strip().lower() == "crispasr" else 5
 
 
 def create_transcriber(
@@ -31,13 +50,12 @@ def create_transcriber(
     hotwords_file: Path | None = None,
     hotwords_files: Sequence[Path] | None = None,
 ) -> Transcriber:
-    """Instantiate a transcription backend by name.
+    """Instantiate the production transcription backend (``crispasr``).
 
-    Production backend (``crispasr``) resolves entirely inside the shared
-    package. The teacher / evaluation backends live in the dev-only ``training``
-    package and are reached through a lazy repo-root ``sys.path`` bootstrap, so a
-    production install without ``training/`` only loses the non-production
-    backends.
+    A production install ships nothing else on purpose: the dev-time teacher
+    backends live in the separate ``atcaption-training`` distribution
+    (``atcaption-train`` CLI), which depends on this package — never the
+    reverse.
     """
     normalized = backend.strip().lower()
     if normalized == "crispasr":
@@ -52,39 +70,10 @@ def create_transcriber(
             hotwords_files=hotwords_files,
         )
 
-    # Teacher / eval backends (training-time only) — need the repo root on sys.path.
-    from atcaption._training_paths import ensure_training_on_path
-
-    ensure_training_on_path()
-    if normalized == "faster-whisper":
-        from training.transcribers.faster_whisper_backend import FasterWhisperTranscriber
-
-        return FasterWhisperTranscriber(
-            model=model,
-            models_dir=models_dir,
-            device=device,
-            compute_type=compute_type,
-            beam_size=beam_size,
-        )
-    if normalized == "gemini":
-        from training.transcribers.gemini_backend import GeminiAudioTranscriber
-
-        return GeminiAudioTranscriber(model=model)
-    if normalized == "whisper-cpp":
-        from training.transcribers.whisper_cpp_backend import WhisperCppTranscriber
-
-        return WhisperCppTranscriber(model=model, beam_size=beam_size)
-    if normalized == "moonshine":
-        from training.transcribers.moonshine_backend import MoonshineTranscriber
-
-        return MoonshineTranscriber(model=model, device=device, beam_size=beam_size)
-    if normalized in ("cohere-transcribe", "cohere"):
-        from training.transcribers.cohere_backend import CohereTranscribeTranscriber
-
-        return CohereTranscribeTranscriber(
-            model=model, device=device, beam_size=beam_size, transcript_mode=transcript_mode
-        )
     raise ValueError(
-        f"Unsupported backend '{backend}'. Expected one of: "
-        "crispasr, faster-whisper, gemini, whisper-cpp, moonshine, cohere-transcribe"
+        f"Unsupported backend '{backend}' for the production package "
+        f"(available: {', '.join(PRODUCTION_BACKENDS)}). Teacher / evaluation "
+        "backends (faster-whisper, gemini, whisper-cpp, moonshine, "
+        "cohere-transcribe) live in the dev-only atcaption-training CLI "
+        "('atcaption-train')."
     )

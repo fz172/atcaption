@@ -17,7 +17,7 @@ from tqdm import tqdm
 from training.audit import resolve_staging_dir
 from atcaption.metadata import DRAFT_FIELDNAMES, get_prompt_for_airport
 from atcaption.normalize import normalize_atc, normalize_transcript, post_normalize_transcript
-from atcaption.transcribers import create_transcriber
+from training.transcribers import create_teacher_transcriber as create_transcriber
 
 # Whether the shared scoring path applies ATC-domain harmonization
 # (normalize_atc: spoken-number conversion + known mishearing fixes) to both

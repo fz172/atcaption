@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "atcaption-training"
+version = "0.1.0"
+description = "Dev-time data harnessing + LoRA training pipeline for ATCaption (never ships to production)"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "atcaption",
+]
+
+[project.scripts]
+atcaption-train = "training.cli:main"
+
+# The training CLI depends on the shared package from this repo — never the
+# reverse. As a workspace member the dependency resolves to the root project;
+# in the pinned .venv-cohere stack (built manually, not via uv sync) install
+# with --no-deps so the transformers/whisper versions are not re-resolved.
+[tool.uv.sources]
+atcaption = { workspace = true }
+
+[tool.setuptools]
+packages = ["training", "training.transcribers"]
+
+# The package directory IS the project root (training/), so map the top-level
+# ``training`` package to "." — __init__.py, cli.py, and modules live here.
+[tool.setuptools.package-dir]
+training = "."

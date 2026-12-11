@@ -5,6 +5,10 @@ the LoRA, exporting the GGUF, and benchmarking against the frozen suites. None o
 it ships to the Raspberry Pi — production uses the shared `src/atcaption` package,
 `config/`, and the final model in `releases/model/`.
 
+This directory is its own installable distribution (`atcaption-training`) providing
+the **`atcaption-train`** CLI. The dependency runs one way only: `atcaption-train`
+imports the shared `atcaption` package — never the reverse.
+
 The dataset-pipeline design (stages 1–6, QA, licensing) is documented in
 [docs/liveatc-data-harnessing.md](../docs/liveatc-data-harnessing.md); the product
 model decision record is PRD §4.3.1.
@@ -13,16 +17,20 @@ model decision record is PRD §4.3.1.
 
 ```
 training/
-├── train.py            # LoRA training + merge + export (Whisper & Cohere families)
-├── export.py           # merged HF -> GGML/Q5_1/CT2 (Whisper) or CrispASR GGUF (Cohere)
-├── packager.py         # session-isolated Hugging Face AudioFolder packaging + QA
-├── segmenter.py        # ffmpeg decode + Silero VAD slicing (dataset creation only)
-├── captions.py         # YouTube auto-caption normalization -> reference drafts
-├── eval.py             # aviation WER / number-error / callsign scorer + benchmark promotion
-├── audit.py            # local browser UI for listening to + auditing draft transcripts
-├── transcribers/       # teacher / eval ASR backends (faster-whisper, whisper.cpp,
-│                       #   Moonshine, Gemini, Cohere-HF). Production CrispASR backend
-│                       #   lives in the shared package.
+├── pyproject.toml        # atcaption-training distribution (console script: atcaption-train)
+├── cli.py                # atcaption-train CLI: segment/transcribe/captions/compare/package/
+│                         #   audit/eval/train/export/benchmark
+├── __main__.py           # `python -m training ...` alternative entry point
+├── train.py              # LoRA training + merge + export (Whisper & Cohere families)
+├── export.py             # merged HF -> GGML/Q5_1/CT2 (Whisper) or CrispASR GGUF (Cohere)
+├── packager.py           # session-isolated Hugging Face AudioFolder packaging + QA
+├── segmenter.py          # ffmpeg decode + Silero VAD slicing (dataset creation only)
+├── captions.py           # YouTube auto-caption normalization -> reference drafts
+├── eval.py               # aviation WER / number-error / callsign scorer + benchmark promotion
+├── audit.py              # local browser UI for listening to + auditing draft transcripts
+├── transcribers/         # teacher / eval ASR backends (faster-whisper, whisper.cpp,
+│                         #   Moonshine, Gemini, Cohere-HF) + create_teacher_transcriber
+│                         #   factory; crispasr delegates to the shared package.
 └── scripts/
     ├── run_backend_eval.py      # frozen-benchmark eval, minimal-dependency runner
     ├── rescore_pred.py          # re-score a pred CSV: frozen (raw) or ATC-harmonized
@@ -39,7 +47,17 @@ incompatible `transformers` major versions:
 - `.venv` — main pipeline (Silero VAD, faster-whisper teacher, audit UI, packager), `transformers` 4.x.
 - `.venv-cohere` — Cohere LoRA training + CrispASR/cohere eval, `transformers` 5.x.
 
-Setup instructions are in the top-level [README.md](../README.md).
+This directory is a uv workspace member, so the main `.venv` gets both packages from
+one command (`--all-packages`); `.venv-cohere` is built manually and installs the
+training package with `--no-deps` so the pinned 5.x stack is not re-resolved:
+
+```bash
+uv sync --python 3.11 --all-packages                              # .venv (both packages)
+uv pip install -p .venv-cohere/bin/python -e training/ --no-deps  # .venv-cohere
+```
+
+Full setup instructions (shared package, extras, CrispASR binary) are in the
+top-level [README.md](../README.md).
 
 ## Data & model workspace
 
@@ -58,12 +76,12 @@ root because production also consumes them:
 
 > **Benchmark hygiene:** `training/benchmarks/` is frozen and 100% human-audited. Never pass a
 > benchmark into `--train-csv` / `--dataset-dir`; promoting a session into it is one-way
-> (`atcaption benchmark`), and the clips should then be removed from `training/staging/`.
+> (`atcaption-train benchmark`), and the clips should then be removed from `training/staging/`.
 
 ## Training Data Preparation & Model Workflow
 
-Run every command from the **repo root**. Steps 1–7 use the main `.venv` (`uv run atcaption`);
-step 8 (LoRA training) uses the `.venv-cohere` 5.x stack.
+Run every command from the **repo root**. Steps 1–7 use the main `.venv` (`uv run atcaption-train`);
+step 8 (LoRA training) uses the `.venv-cohere` 5.x stack (`.venv-cohere/bin/atcaption-train`).
 
 ### Step 1: Collect Raw Audio (`training/raw/`)
 Place raw recordings directly in `training/raw/` (no nested directory structure required):
@@ -72,30 +90,30 @@ Place raw recordings directly in `training/raw/` (no nested directory structure 
 
 > **Tip:** Keep audio from **separate recording days/sessions** isolated for your held-out `test/` set so controller voices, ATIS codes, and active runways do not leak into training.
 
-### Step 2: Segment Speech with Silero VAD (`atcaption segment`)
+### Step 2: Segment Speech with Silero VAD (`atcaption-train segment`)
 Decodes raw audio, segments single radio transmissions using Silero VAD (`threshold=0.45`, `min_speech_ms=600`, `min_silence_ms=350`, `speech_pad_ms=180`), peak-normalizes each clip to `-1 dBFS`, and writes 16 kHz mono 16-bit PCM `.wav` clips plus `segments_manifest.csv` (appending new clips incrementally). Once segmented, processed input files are automatically moved out of `training/raw/` into `training/processed/` (disable with `--keep-raw`, customize target with `--processed-dir`, or replace the manifest with `--overwrite-manifest`).
 
 ```bash
 # Segment all audio files in training/raw/ into training/staging/
-uv run atcaption segment --raw-dir training/raw --out-dir training/staging
+uv run atcaption-train segment --raw-dir training/raw --out-dir training/staging
 
 # Filter by airport code (repeatable)
-uv run atcaption segment --raw-dir training/raw --out-dir training/staging --airport KPAO
+uv run atcaption-train segment --raw-dir training/raw --out-dir training/staging --airport KPAO
 
 # Segment a single cockpit recording into an isolated staging directory
 # (--max-clip-sec 30.0 preserves full ATIS/AWOS broadcasts)
-uv run atcaption segment \
+uv run atcaption-train segment \
   --input-file training/raw/GX010308_intercom_synced.wav \
   --out-dir training/staging/cockpit \
   --max-clip-sec 30.0
 ```
 
-### Step 3: Generate Draft Transcripts (`atcaption transcribe`)
+### Step 3: Generate Draft Transcripts (`atcaption-train transcribe`)
 Runs a pluggable transcription backend over `segments_manifest.csv` using the generic US FAA radio prompt (`--prompt` overrides it with custom text). On Apple Silicon Macs, add `--device mps` with `faster-whisper` for ~4× faster inference. Output CSVs flush per clip so interrupted runs can resume with `--resume`.
 
 ```bash
 # Recommended local US-ATC teacher (auto-downloads & converts HF model to CT2 int8 once)
-uv run atcaption transcribe \
+uv run atcaption-train transcribe \
   --manifest training/staging/segments_manifest.csv \
   --backend faster-whisper \
   --model jeffreysuu/whisper-atc-finetuned \
@@ -103,14 +121,14 @@ uv run atcaption transcribe \
   --out training/staging/drafts/jeffreysuu_kpao.csv
 
 # Fast Whisper small.en baseline pass
-uv run atcaption transcribe \
+uv run atcaption-train transcribe \
   --manifest training/staging/cockpit/segments_manifest.csv \
   --backend faster-whisper \
   --model small.en \
   --out training/staging/cockpit/drafts/small_en_full.csv
 
 # Stratified test sample across all source files (--limit + --sample-evenly)
-uv run atcaption transcribe \
+uv run atcaption-train transcribe \
   --manifest training/staging/segments_manifest.csv \
   --backend faster-whisper \
   --model jeffreysuu/whisper-atc-finetuned \
@@ -120,7 +138,7 @@ uv run atcaption transcribe \
   --out training/staging/drafts/jeffreysuu_kpao_sample.csv
 
 # Target specific timestamps or clip IDs (useful for cherry-picking radio clips)
-uv run atcaption transcribe \
+uv run atcaption-train transcribe \
   --manifest training/staging/cockpit/segments_manifest.csv \
   --backend faster-whisper \
   --model jeffreysuu/whisper-atc-finetuned \
@@ -128,7 +146,7 @@ uv run atcaption transcribe \
   --out training/staging/cockpit/drafts/jeffreysuu_atis.csv
 
 # Optional: Gemini audio backend (requires --extra gemini and GEMINI_API_KEY)
-uv run atcaption transcribe \
+uv run atcaption-train transcribe \
   --manifest training/staging/segments_manifest.csv \
   --backend gemini \
   --model gemini-2.5-flash \
@@ -138,33 +156,33 @@ uv run atcaption transcribe \
   --out training/staging/drafts/gemini_kpao_sample.csv
 ```
 
-### Step 4: Compare Backends Side-by-Side (`atcaption compare`)
+### Step 4: Compare Backends Side-by-Side (`atcaption-train compare`)
 Joins two draft CSVs on `clip_id` and prints normalized transcripts and latency side-by-side:
 
 ```bash
-uv run atcaption compare \
+uv run atcaption-train compare \
   training/staging/drafts/model_a.csv \
   training/staging/drafts/model_b.csv \
   --limit 25
 ```
 
-### Step 4b: Use YouTube Auto-Captions as an Audit Reference (`atcaption captions`)
+### Step 4b: Use YouTube Auto-Captions as an Audit Reference (`atcaption-train captions`)
 
 Some sources ship with pre-parsed caption files (e.g. the AirTrafficVisualised channel's `[MM:SS]`-timestamped Markdown). Two jobs:
 
 1. **Normalize** letter-code forms to spoken NATO phonetics so they match the audited-corpus convention: N-registrations (`N86WT` → `November 86 Whiskey Tango`), standalone letters (`A` → `Alpha`; the pronoun `I` and abbreviations like `D.C.` are left alone), and optional ICAO codes via `--expand-codes` (`HPN` → `Hotel Papa November`).
-2. **Map** the timestamped caption lines onto segmented clips (by `start_ms`/`end_ms` overlap) and write a draft-schema reference CSV usable by `atcaption audit --compare-csv` or `atcaption compare`.
+2. **Map** the timestamped caption lines onto segmented clips (by `start_ms`/`end_ms` overlap) and write a draft-schema reference CSV usable by `atcaption-train audit --compare-csv` or `atcaption-train compare`.
 
 ```bash
 # Normalize a caption file (writes <stem>-normalized.md next to the input)
-uv run atcaption captions \
+uv run atcaption-train captions \
   --input training/raw/17-...-captions.md \
   --expand-codes HPN,KHN
 
 # Then map the normalized captions onto the segmented manifest for audit comparison.
 # Use --offset-sec when captions are relative to a longer source recording
 # (clip_time = caption_time - offset). Default 0 assumes captions are clip-relative.
-uv run atcaption captions \
+uv run atcaption-train captions \
   --input training/raw/17-...-captions-normalized.md \
   --no-normalize-md \
   --manifest training/staging/ifr_youtube_15_17/segments_manifest.csv \
@@ -174,16 +192,16 @@ uv run atcaption captions \
 
 Caption reference rows are merged by `clip_id`, so multiple sources can be appended into one reference CSV. Clips with no overlapping caption get an empty reference and are simply skipped in the audit comparison.
 
-### Step 5: Human-in-the-Loop Audit (`atcaption audit`)
+### Step 5: Human-in-the-Loop Audit (`atcaption-train audit`)
 Launches a local browser UI (`http://127.0.0.1:8765`) to listen to each `.wav` clip, compare an optional second draft (`--compare-csv`), sort by lowest confidence or disagreement, and save verified edits atomically to `<input_stem>_audited.csv` (resumes automatically if restarted).
 
 ```bash
 # Audit the IMC cockpit recording drafts
-uv run atcaption audit \
+uv run atcaption-train audit \
   --input training/staging/flying_salesman_imc/drafts/jeffreysuu_imc.csv
 
 # Audit with a second model's draft shown alongside for comparison
-uv run atcaption audit \
+uv run atcaption-train audit \
   --input training/staging/drafts/jeffreysuu_draft.csv \
   --compare-csv training/staging/drafts/gemini_draft.csv
 ```
@@ -194,21 +212,21 @@ uv run atcaption audit \
 - Omit timestamps and `[static]` tags (stripped automatically on save).
 - **100% of `test/` clips** must be audited; prioritize `train/` clips by lowest `avg_logprob` and model disagreements.
 
-### Step 6: Package Training Data OR Freeze a Benchmark (`atcaption package` / `benchmark`)
+### Step 6: Package Training Data OR Freeze a Benchmark (`atcaption-train package` / `benchmark`)
 
-- **Training Dataset (`atcaption package`):** Filters out `reject` rows from audited training CSVs, assigns session-isolated `train/` and `test/` splits (`--test-ratio 0.15`), writes Hugging Face `AudioFolder` `metadata.csv`, and validates audio specs (16 kHz mono PCM16, `1.0–15.0s`), text normalization, file parity, and zero session leakage.
-- **Held-Out Gold Benchmark (`atcaption benchmark`):** Copies audited `approved`/`edited` clips and optional baseline CSVs into a standalone `training/benchmarks/<name>/` directory (`gold.csv`, `wavs/`, `baselines/`), physically separated from `training/staging/`.
+- **Training Dataset (`atcaption-train package`):** Filters out `reject` rows from audited training CSVs, assigns session-isolated `train/` and `test/` splits (`--test-ratio 0.15`), writes Hugging Face `AudioFolder` `metadata.csv`, and validates audio specs (16 kHz mono PCM16, `1.0–15.0s`), text normalization, file parity, and zero session leakage.
+- **Held-Out Gold Benchmark (`atcaption-train benchmark`):** Copies audited `approved`/`edited` clips and optional baseline CSVs into a standalone `training/benchmarks/<name>/` directory (`gold.csv`, `wavs/`, `baselines/`), physically separated from `training/staging/`.
 
 ```bash
 # Package audited training data into a Hugging Face AudioFolder release
-uv run atcaption package \
+uv run atcaption-train package \
   --input training/staging/flying_salesman_imc/drafts/jeffreysuu_imc_audited.csv \
   --staging-dir training/staging/flying_salesman_imc \
   --out-dir releases/atc_lora_dataset_v7 \
   --test-ratio 0.15
 
 # Or freeze an audited session as a standalone held-out eval benchmark
-uv run atcaption benchmark \
+uv run atcaption-train benchmark \
   --input training/staging/<eval_session>/drafts/<name>_audited.csv \
   --out-dir training/benchmarks/<benchmark_name> \
   --baseline training/staging/<eval_session>/drafts/<baseline>.csv
@@ -216,7 +234,7 @@ uv run atcaption benchmark \
 
 *(Note: `validate_audiofolder()` enforces `1.0–15.0 s` duration bounds; keep clips ≤ `15.0 s` during segmentation for LoRA training releases.)*
 
-### Step 7: Evaluate Models & Prompts (`atcaption eval`)
+### Step 7: Evaluate Models & Prompts (`atcaption-train eval`)
 Evaluates transcription accuracy against any human-audited gold CSV (`*_audited.csv`, filtering automatically to `approved` / `edited` rows with non-empty `final_transcription`). Supports two modes:
 - **Offline CSV scoring (`--pred`, or omit to score `--gold`'s own draft column):** Fast zero-inference scoring of previously generated draft CSVs.
 - **Live backend evaluation (`--backend` + `--model`):** Runs any pluggable backend live across the gold clips — the product path is `crispasr` (also `cohere-transcribe`, `faster-whisper`, `gemini`, `whisper-cpp`, `moonshine`) — with optional `--airport`/`--prompt` context, and optionally saves predictions (`--save-pred`) and structured JSON metrics (`--json-out`).
@@ -238,17 +256,17 @@ Evaluates transcription accuracy against any human-audited gold CSV (`*_audited.
 
 ```bash
 # 1. Score an existing baseline CSV against a frozen benchmark
-uv run atcaption eval \
+uv run atcaption-train eval \
   --gold training/benchmarks/cockpit_e16/gold.csv \
   --pred training/benchmarks/cockpit_e16/baselines/small_en_default.csv
 
 # 2. Score a benchmark's own primary draft column
-uv run atcaption eval \
+uv run atcaption-train eval \
   --gold training/benchmarks/liveatc_kpao/gold.csv \
   --show-errors 5
 
 # 3. Product path: score the v7 GGUF with the full hotword stack on frozen KPAO clips
-uv run atcaption eval --backend crispasr \
+uv run atcaption-train eval --backend crispasr \
   --model releases/model/model-q8_0.gguf \
   --gold training/benchmarks/liveatc_kpao/gold.csv \
   --hotwords-file config/atc_hotwords.txt \
@@ -261,12 +279,12 @@ uv run atcaption eval --backend crispasr \
 For lean inference venvs (e.g. the Cohere 5.x stack), use `training/scripts/run_backend_eval.py`
 — the same `evaluate_backend` scoring path with a light import surface.
 
-### Step 8: Train LoRA & Export to CrispASR GGUF (`atcaption train`)
+### Step 8: Train LoRA & Export to CrispASR GGUF (`atcaption-train train`)
 Fine-tunes **Cohere Transcribe 2 Nano** (the product base) with FP32 LoRA (`r=64, alpha=128`, attention projections) on Apple Silicon PyTorch MPS with **BatchNorm running-stats frozen**, merges adapters via `merge_and_unload()`, and exports to **CrispASR GGUF `q8_0`** (~481 MB — the Raspberry Pi 5 deployment artifact).
 
 ```bash
 # Train + held-out eval + GGUF export in one command (uses the .venv-cohere 5.x stack)
-.venv-cohere/bin/atcaption train \
+.venv-cohere/bin/atcaption-train train \
   --dataset-dir releases/atc_lora_dataset_v7 \
   --base-model CohereLabs/cohere-transcribe-2.0-nano \
   --out-dir models/runs/atc_v7_cohere \
@@ -284,7 +302,8 @@ product base** — see the Whisper→Cohere decision record in PRD §4.3.1.
 
 ---
 
-The `atcaption` CLI subcommands `segment`, `captions`, `package`, `audit`, `eval`,
-`train`, `export`, and `benchmark` lazy-load from this package (the shared CLI adds
-the repo root to `sys.path` on demand), so they work in a dev checkout and fail
-loudly — not at import time — in a production install that lacks `training/`.
+The `atcaption-train` CLI is a separate distribution (`atcaption-training`) installed
+editable into each dev venv — see [Environments](#environments). It imports the shared
+`atcaption` package but is never imported by it, so a production install (shared package
+only) has no dev-time code and no way to reach it. The production CLI (`atcaption`)
+exposes just `transcribe`; everything else here lives behind `atcaption-train`.
