@@ -1,0 +1,522 @@
+/// ATCaption daemon↔UI IPC contract (REQUIREMENTS §7.1).
+///
+/// Dart mirror of the wire format defined in `frontend/ipc/contract.json`
+/// (single source of truth) and implemented on the daemon side by
+/// `frontend/daemon/src/atcaption_daemon/ipc/contract.py`. Both test suites
+/// parse the same golden samples.
+///
+/// Wire format: AF_UNIX stream socket, newline-delimited JSON — one UTF-8
+/// JSON object per line: `{"v": 1, "type": "<frame-type>", ...}`. Event and
+/// command type spaces are disjoint. Encoders OMIT null-valued fields;
+/// decoders treat a missing optional field as null.
+///
+/// NOTE: requires the Flutter project to be named `atcaption_ui`
+/// (`flutter create . --project-name atcaption_ui`).
+library;
+
+import 'dart:convert';
+
+/// Contract version implemented by this file. Receivers MUST reject frames
+/// with any other version.
+const int contractVersion = 1;
+
+/// Valid `status.state` / `state.rx` values.
+const Set<String> rxStates = {'listening', 'transcribing', 'paused', 'error'};
+
+/// Valid `diagnostics.level` values.
+const Set<String> diagLevels = {'info', 'warn', 'error'};
+
+/// Daemon → UI frame types.
+const Set<String> eventTypes = {
+  'transcript.partial',
+  'transcript.final',
+  'status',
+  'diagnostics',
+  'state',
+  'ack',
+};
+
+/// UI → daemon frame types.
+const Set<String> commandTypes = {
+  'set_location',
+  'set_hotword_radius',
+  'set_squelch',
+  'set_callsign',
+  'set_logging',
+  'pause',
+  'resume',
+  'get_state',
+};
+
+class ContractError implements Exception {
+  ContractError(this.message);
+  final String message;
+  @override
+  String toString() => 'ContractError: $message';
+}
+
+/// Base marker for anything encodable on the wire.
+sealed class Frame {
+  String get type;
+  Map<String, dynamic> toJson();
+}
+
+/// Daemon → UI frame.
+sealed class Event implements Frame {}
+
+/// UI → daemon frame.
+sealed class Command implements Frame {}
+
+Map<String, dynamic> _envelope(String type, Map<String, dynamic> fields) {
+  fields.removeWhere((k, v) => v == null); // null-omission convention
+  return <String, dynamic>{'v': contractVersion, 'type': type, ...fields};
+}
+
+// ---------------------------------------------------------------------------
+// events
+// ---------------------------------------------------------------------------
+
+/// In-progress text for the current transmission (updates in place).
+class TranscriptPartial implements Event {
+  TranscriptPartial({
+    required this.id,
+    required this.utcStart,
+    required this.text,
+    this.isOwnship = false,
+  });
+
+  @override
+  final String type = 'transcript.partial';
+  final String id;
+  final String utcStart;
+  final String text;
+  final bool isOwnship;
+
+  @override
+  Map<String, dynamic> toJson() => _envelope(type, {
+        'id': id,
+        'utc_start': utcStart,
+        'text': text,
+        'is_ownship': isOwnship,
+      });
+}
+
+/// Finalized message card; `latencyMs` is end-of-transmission → final.
+class TranscriptFinal implements Event {
+  TranscriptFinal({
+    required this.id,
+    required this.utcStart,
+    required this.text,
+    this.isOwnship = false,
+    this.latencyMs,
+  });
+
+  @override
+  final String type = 'transcript.final';
+  final String id;
+  final String utcStart;
+  final String text;
+  final bool isOwnship;
+  final int? latencyMs;
+
+  @override
+  Map<String, dynamic> toJson() => _envelope(type, {
+        'id': id,
+        'utc_start': utcStart,
+        'text': text,
+        'is_ownship': isOwnship,
+        'latency_ms': latencyMs,
+      });
+}
+
+/// RX badge / daemon state changes.
+class Status implements Event {
+  Status({required this.state, this.detail = ''});
+
+  @override
+  final String type = 'status';
+  final String state;
+  final String detail;
+
+  @override
+  Map<String, dynamic> toJson() => _envelope(type, {'state': state, 'detail': detail});
+}
+
+/// Device errors, clipping warnings, restart notices.
+class Diagnostics implements Event {
+  Diagnostics({required this.level, required this.msg});
+
+  @override
+  final String type = 'diagnostics';
+  final String level;
+  final String msg;
+
+  @override
+  Map<String, dynamic> toJson() => _envelope(type, {'level': level, 'msg': msg});
+}
+
+/// Snapshot for UI (re)connect: settings + recent message buffer (§10).
+///
+/// `messages` entries are shaped like `transcript.final` payloads.
+class StateSnapshot implements Event {
+  StateSnapshot({
+    required this.rx,
+    this.version = '',
+    this.settings = const <String, dynamic>{},
+    this.messages = const <Map<String, dynamic>>[],
+  });
+
+  @override
+  final String type = 'state';
+  final String rx;
+  final String version;
+  final Map<String, dynamic> settings;
+  final List<Map<String, dynamic>> messages;
+
+  @override
+  Map<String, dynamic> toJson() => _envelope(type, {
+        'rx': rx,
+        'version': version,
+        'settings': settings,
+        'messages': messages,
+      });
+}
+
+/// Confirmation that a command was applied.
+class Ack implements Event {
+  Ack({required this.cmd, this.ok = true, this.error});
+
+  @override
+  final String type = 'ack';
+  final String cmd;
+  final bool ok;
+  final String? error;
+
+  @override
+  Map<String, dynamic> toJson() => _envelope(type, {'cmd': cmd, 'ok': ok, 'error': error});
+}
+
+// ---------------------------------------------------------------------------
+// commands
+// ---------------------------------------------------------------------------
+
+/// Rebuild the airport hotword overlay (§8). Either an airport ident or
+/// lat/lon — use the named constructors.
+class SetLocation implements Command {
+  SetLocation.ident(this.ident)
+      : lat = null,
+        lon = null;
+
+  SetLocation.geo(this.lat, this.lon) : ident = null;
+
+  @override
+  final String type = 'set_location';
+  final String? ident;
+  final double? lat;
+  final double? lon;
+
+  @override
+  Map<String, dynamic> toJson() => _envelope(type, {'ident': ident, 'lat': lat, 'lon': lon});
+}
+
+class SetHotwordRadius implements Command {
+  SetHotwordRadius(this.nm);
+
+  @override
+  final String type = 'set_hotword_radius';
+  final double nm;
+
+  @override
+  Map<String, dynamic> toJson() => _envelope(type, {'nm': nm});
+}
+
+class SetSquelch implements Command {
+  SetSquelch(this.threshold);
+
+  @override
+  final String type = 'set_squelch';
+  final double threshold;
+
+  @override
+  Map<String, dynamic> toJson() => _envelope(type, {'threshold': threshold});
+}
+
+class SetCallsign implements Command {
+  SetCallsign(this.tail);
+
+  @override
+  final String type = 'set_callsign';
+  final String tail;
+
+  @override
+  Map<String, dynamic> toJson() => _envelope(type, {'tail': tail});
+}
+
+class SetLogging implements Command {
+  SetLogging(this.enabled);
+
+  @override
+  final String type = 'set_logging';
+  final bool enabled;
+
+  @override
+  Map<String, dynamic> toJson() => _envelope(type, {'enabled': enabled});
+}
+
+class Pause implements Command {
+  const Pause();
+
+  @override
+  final String type = 'pause';
+
+  @override
+  Map<String, dynamic> toJson() => _envelope(type, <String, dynamic>{});
+}
+
+class Resume implements Command {
+  const Resume();
+
+  @override
+  final String type = 'resume';
+
+  @override
+  Map<String, dynamic> toJson() => _envelope(type, <String, dynamic>{});
+}
+
+class GetState implements Command {
+  const GetState();
+
+  @override
+  final String type = 'get_state';
+
+  @override
+  Map<String, dynamic> toJson() => _envelope(type, <String, dynamic>{});
+}
+
+// ---------------------------------------------------------------------------
+// encode / decode
+// ---------------------------------------------------------------------------
+
+/// Serialize one frame to a single JSONL line (no trailing newline).
+String encodeFrame(Frame frame) => jsonEncode(frame.toJson());
+
+/// Parse + validate one JSONL line into a typed frame.
+///
+/// Throws [ContractError] on any violation.
+Frame decodeFrame(String line) {
+  final trimmed = line.trim();
+  if (trimmed.isEmpty) {
+    throw ContractError('empty frame');
+  }
+  final Object? parsed;
+  try {
+    parsed = jsonDecode(trimmed);
+  } on FormatException catch (e) {
+    throw ContractError('not valid JSON: ${e.message}');
+  }
+  if (parsed is! Map<String, dynamic>) {
+    throw ContractError('frame must be a JSON object');
+  }
+  final v = parsed['v'];
+  if (v is! int || v != contractVersion) {
+    throw ContractError('unsupported contract version $v (expected $contractVersion)');
+  }
+  final t = parsed['type'];
+  if (t is! String) {
+    throw ContractError("frame 'type' must be a string");
+  }
+  if (eventTypes.contains(t)) return _decodeEvent(t, parsed);
+  if (commandTypes.contains(t)) return _decodeCommand(t, parsed);
+  throw ContractError("unknown frame type '$t'");
+}
+
+Event _decodeEvent(String t, Map<String, dynamic> d) {
+  switch (t) {
+    case 'transcript.partial':
+      return TranscriptPartial(
+        id: _str(d, 'id', nonempty: true),
+        utcStart: _utc(d, 'utc_start'),
+        text: _str(d, 'text'),
+        isOwnship: _bool(d, 'is_ownship'),
+      );
+    case 'transcript.final':
+      return TranscriptFinal(
+        id: _str(d, 'id', nonempty: true),
+        utcStart: _utc(d, 'utc_start'),
+        text: _str(d, 'text'),
+        isOwnship: _bool(d, 'is_ownship'),
+        latencyMs: _intOrNull(d, 'latency_ms'),
+      );
+    case 'status':
+      final state = _str(d, 'state');
+      if (!rxStates.contains(state)) {
+        throw ContractError("status.state '$state' not in $rxStates");
+      }
+      return Status(state: state, detail: _str(d, 'detail'));
+    case 'diagnostics':
+      final level = _str(d, 'level');
+      if (!diagLevels.contains(level)) {
+        throw ContractError("diagnostics.level '$level' not in $diagLevels");
+      }
+      return Diagnostics(level: level, msg: _str(d, 'msg'));
+    case 'state':
+      final rx = _str(d, 'rx');
+      if (!rxStates.contains(rx)) {
+        throw ContractError("state.rx '$rx' not in $rxStates");
+      }
+      return StateSnapshot(
+        rx: rx,
+        version: _str(d, 'version'),
+        settings: _dict(d, 'settings'),
+        messages: _listOfDicts(d, 'messages'),
+      );
+    case 'ack':
+      final cmd = _str(d, 'cmd', nonempty: true);
+      if (!commandTypes.contains(cmd)) {
+        throw ContractError("ack.cmd '$cmd' is not a known command");
+      }
+      final err = d['error'];
+      if (err != null && err is! String) {
+        throw ContractError('ack.error must be a string or null');
+      }
+      return Ack(cmd: cmd, ok: _bool(d, 'ok'), error: err as String?);
+  }
+  throw ContractError("unknown event type '$t'"); // unreachable
+}
+
+Command _decodeCommand(String t, Map<String, dynamic> d) {
+  switch (t) {
+    case 'set_location':
+      final hasIdent = d.containsKey('ident');
+      final hasGeo = d.containsKey('lat') || d.containsKey('lon');
+      if (hasIdent == hasGeo) {
+        throw ContractError('set_location needs exactly one of: ident | (lat+lon)');
+      }
+      if (hasIdent) {
+        return SetLocation.ident(_str(d, 'ident', nonempty: true));
+      }
+      final lat = _num(d, 'lat');
+      final lon = _num(d, 'lon');
+      if (lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+        throw ContractError('set_location coords out of range: ($lat, $lon)');
+      }
+      return SetLocation.geo(lat, lon);
+    case 'set_hotword_radius':
+      final nm = _num(d, 'nm');
+      if (nm <= 0) {
+        throw ContractError('set_hotword_radius.nm must be > 0, got $nm');
+      }
+      return SetHotwordRadius(nm);
+    case 'set_squelch':
+      final threshold = _num(d, 'threshold');
+      if (threshold < 0) {
+        throw ContractError('set_squelch.threshold must be >= 0, got $threshold');
+      }
+      return SetSquelch(threshold);
+    case 'set_callsign':
+      return SetCallsign(_str(d, 'tail', nonempty: true));
+    case 'set_logging':
+      return SetLogging(_bool(d, 'enabled'));
+    case 'pause':
+      return const Pause();
+    case 'resume':
+      return const Resume();
+    case 'get_state':
+      return const GetState();
+  }
+  throw ContractError("unknown command type '$t'"); // unreachable
+}
+
+// -- field validation helpers (strict on known fields, lenient on extras) --
+
+String _str(Map<String, dynamic> d, String name, {bool nonempty = false}) {
+  if (!d.containsKey(name)) {
+    throw ContractError("missing field '$name'");
+  }
+  final v = d[name];
+  if (v is! String) {
+    throw ContractError("field '$name' must be a string");
+  }
+  if (nonempty && v.trim().isEmpty) {
+    throw ContractError("field '$name' must be non-empty");
+  }
+  return v;
+}
+
+bool _bool(Map<String, dynamic> d, String name) {
+  if (!d.containsKey(name)) {
+    throw ContractError("missing field '$name'");
+  }
+  final v = d[name];
+  if (v is! bool) {
+    throw ContractError("field '$name' must be a bool");
+  }
+  return v;
+}
+
+int _int(Map<String, dynamic> d, String name) {
+  if (!d.containsKey(name)) {
+    throw ContractError("missing field '$name'");
+  }
+  final v = d[name];
+  if (v is! int) {
+    throw ContractError("field '$name' must be an int");
+  }
+  return v;
+}
+
+int? _intOrNull(Map<String, dynamic> d, String name) {
+  if (!d.containsKey(name) || d[name] == null) return null;
+  return _int(d, name);
+}
+
+double _num(Map<String, dynamic> d, String name) {
+  if (!d.containsKey(name)) {
+    throw ContractError("missing field '$name'");
+  }
+  final v = d[name];
+  if (v is! num) {
+    throw ContractError("field '$name' must be a number");
+  }
+  return v.toDouble();
+}
+
+String _utc(Map<String, dynamic> d, String name) {
+  final v = _str(d, name, nonempty: true);
+  if (!v.endsWith('Z')) {
+    throw ContractError("field '$name' must be UTC with 'Z' suffix, got '$v'");
+  }
+  if (DateTime.tryParse(v) == null) {
+    throw ContractError("field '$name' is not valid ISO-8601: '$v'");
+  }
+  return v;
+}
+
+Map<String, dynamic> _dict(Map<String, dynamic> d, String name) {
+  if (!d.containsKey(name)) {
+    throw ContractError("missing field '$name'");
+  }
+  final v = d[name];
+  if (v is! Map<String, dynamic>) {
+    throw ContractError("field '$name' must be an object");
+  }
+  return Map<String, dynamic>.of(v);
+}
+
+List<Map<String, dynamic>> _listOfDicts(Map<String, dynamic> d, String name) {
+  if (!d.containsKey(name)) {
+    throw ContractError("missing field '$name'");
+  }
+  final v = d[name];
+  if (v is! List) {
+    throw ContractError("field '$name' must be an array");
+  }
+  return List<Map<String, dynamic>>.from(
+    v.map((e) {
+      if (e is! Map<String, dynamic>) {
+        throw ContractError("field '$name' entries must be objects");
+      }
+      return Map<String, dynamic>.of(e);
+    }),
+  );
+}
