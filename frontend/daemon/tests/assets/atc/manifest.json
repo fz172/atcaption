@@ -20,11 +20,11 @@
   "validation": {
     "date": "2026-12-11",
     "stack": "crispasr 0.8.58 + model-q8_0.gguf (beam_size=1), EnergyGate defaults (squelch 0.02, min_speech 400 ms, hangover 400 ms, pre-roll 150 ms)",
-    "result": "10/10: exactly one utterance per clip, natural hangover close in-file, WER ≤ 0.05 vs ground truth, transcripts token-identical with vs without pads"
+    "result": "10/10: one utterance per clip, natural hangover close in-file, no drops at fast pace; harness-path baselines (expected_text) WER ≤ 0.07 vs ground truth (raw-model pre-hotword baselines were ≤ 0.05 — hotword boosting and normalization shift some decodes)"
   },
   "fields": {
     "transcription": "ground truth from the dataset's metadata.csv",
-    "expected_text": "deterministic model baseline ON the padded asset (P2.3 regression golden — diff against this to catch transcript changes)"
+    "expected_text": "deterministic pipeline baseline ON the padded asset, produced by atcaption-harness --pacing fast with the real stack (default hotword base layer, boost 2.0) and §6.5 normalization (lowercase, digit-normalized) — this exact wire text is the P2.3 regression golden"
   },
   "assets": [
     {
@@ -33,10 +33,11 @@
       "duration_total_s": 7.36,
       "duration_gated_s": 6.3,
       "transcription": "Milwaukee Skyhawk 23 Mike Zulu 3500 climb 8000 heading 130 assigned.",
-      "expected_text": "Milwaukee Skyhawk 23 Mike Zulu 3500 climb 8000 heading 130 assigned.",
+      "expected_text": "milwaukee skyhawk 23 mike zulu 3500 climb 8000 heading 130 assigned.",
       "wer_vs_truth": 0.0,
       "gate_close": "hangover",
-      "note": "full clearance: callsign + altitude + heading (Milwaukee Skyhawk 23 Mike Zulu)"
+      "note": "full clearance: callsign + altitude + heading (Milwaukee Skyhawk 23 Mike Zulu)",
+      "is_ownship": false
     },
     {
       "file": "05b_MzeroA_IFR_demo_enroute_and_arrival_6_00_0015.wav",
@@ -44,10 +45,11 @@
       "duration_total_s": 6.52,
       "duration_gated_s": 5.4,
       "transcription": "November 23 Mike Zulu, Champaign tower runway 22 clear to land. 22 clear to land thanks 23 Mike Zulu.",
-      "expected_text": "November 23, Mike Zulu, Champagne Tower, runway 22 clear to land. 22 clear to land, thanks 23, Mike Zulu.",
+      "expected_text": "november 23, mike zulu, champagne tower, runway 22 clear to land. 22 clear to land, thanks 23, mike zulu.",
       "wer_vs_truth": 0.053,
       "gate_close": "hangover",
-      "note": "tower handoff + landing clearance; model outputs homophone 'Champagne' (truth 'Champaign') — the 0.05 WER"
+      "note": "tower handoff + landing clearance; model outputs homophone 'Champagne' (truth 'Champaign') — the 0.05 WER",
+      "is_ownship": false
     },
     {
       "file": "07_Cessna_into_Chicago_O_Hare_Class_B_10_00_0034.wav",
@@ -55,10 +57,11 @@
       "duration_total_s": 4.57,
       "duration_gated_s": 3.51,
       "transcription": "13362 German cargo 412, bye bye.",
-      "expected_text": "13362, German cargo 412, bye bye.",
+      "expected_text": "13362, german cargo 412, bye bye.",
       "wer_vs_truth": 0.0,
       "gate_close": "hangover",
-      "note": "callsign sign-off with numeric designator"
+      "note": "callsign sign-off with numeric designator",
+      "is_ownship": false
     },
     {
       "file": "09_GELEXAIDA_first_solo_Kenosha_19_00_0014.wav",
@@ -66,10 +69,11 @@
       "duration_total_s": 6.49,
       "duration_gated_s": 5.43,
       "transcription": "25 left taxi via Charlie Cross 33, Cessna 25351.",
-      "expected_text": "25 left taxi via Charlie cross 33 Cessna 25351.",
+      "expected_text": "25 left taxi via charlie cross 33, cessna 25351.",
       "wer_vs_truth": 0.0,
       "gate_close": "hangover",
-      "note": "taxi clearance: runway + NATO alphabet + full callsign"
+      "note": "taxi clearance: runway + NATO alphabet + full callsign",
+      "is_ownship": false
     },
     {
       "file": "09_GELEXAIDA_first_solo_Kenosha_19_00_0043.wav",
@@ -77,10 +81,11 @@
       "duration_total_s": 4.35,
       "duration_gated_s": 3.27,
       "transcription": "Hold short of runway 25 left on Bravo.",
-      "expected_text": "Hold short of runway 25 left on Bravo.",
+      "expected_text": "hold short of runway 25 left on bravo.",
       "wer_vs_truth": 0.0,
       "gate_close": "hangover",
-      "note": "hold-short instruction (iconic phraseology)"
+      "note": "hold-short instruction (iconic phraseology)",
+      "is_ownship": false
     },
     {
       "file": "10a_Fly_with_Kay_LA_airspace_4_00_0007.wav",
@@ -88,10 +93,11 @@
       "duration_total_s": 5.05,
       "duration_gated_s": 3.96,
       "transcription": "Landing and departing runway 16 left and right.",
-      "expected_text": "Landing and departing runway 16 left and right.",
+      "expected_text": "landing and departing runway 16 left and right.",
       "wer_vs_truth": 0.0,
       "gate_close": "hangover",
-      "note": "runway configuration statement"
+      "note": "runway configuration statement",
+      "is_ownship": false
     },
     {
       "file": "11_Fly_with_Kay_Gulf_Shores_arrival_7_00_0035.wav",
@@ -99,10 +105,11 @@
       "duration_total_s": 6.01,
       "duration_gated_s": 4.41,
       "transcription": "Left heading 350 descend maintain 1600. 4 Hotel Papa.",
-      "expected_text": "Left heading 350 descend maintain 1600, 4 Hotel Papa.",
+      "expected_text": "left heading 350 descend maintain 1600, 4 hotel papa.",
       "wer_vs_truth": 0.0,
       "gate_close": "hangover",
-      "note": "heading + altitude assignment with callsign"
+      "note": "heading + altitude assignment with callsign",
+      "is_ownship": false
     },
     {
       "file": "12_Citation_Bravo_landing_St_Louis_10_25_0019.wav",
@@ -113,7 +120,8 @@
       "expected_text": "42, climb and maintain 15,000.",
       "wer_vs_truth": 0.0,
       "gate_close": "hangover",
-      "note": "climb-and-maintain clearance (shortest clip, 2.1 s)"
+      "note": "climb-and-maintain clearance (shortest clip, 2.1 s)",
+      "is_ownship": false
     },
     {
       "file": "16_Cessna_172_flipped_by_propwash_3_55_0025.wav",
@@ -121,10 +129,11 @@
       "duration_total_s": 8.16,
       "duration_gated_s": 6.6,
       "transcription": "We just had an individual wave at us. Is there anything wrong with our number two engine? Do you see smoke or oil or is there an airplane behind us?",
-      "expected_text": "We just had an individual wave at us. Is there anything wrong with our number two engine? Do you see smoke or oil or is there an airplane behind us?",
-      "wer_vs_truth": 0.0,
+      "expected_text": "we just had an individual wave at us. is there anything wrong with our number 2 engine? you see smoke or oil or is there an airplane behind us?",
+      "wer_vs_truth": 0.067,
       "gate_close": "hangover",
-      "note": "in-cockpit conversation — non-radio robustness case (longest clip, 6.5 s)"
+      "note": "in-cockpit conversation — non-radio robustness case (longest clip, 6.5 s)",
+      "is_ownship": false
     },
     {
       "file": "17_Columbia_400_DC_intercept_09_00_15_00_6_00_0038.wav",
@@ -132,10 +141,11 @@
       "duration_total_s": 5.37,
       "duration_gated_s": 3.99,
       "transcription": "November 86 Whiskey Tango squawk 0430.",
-      "expected_text": "November 86 Whiskey Tango Squawk 0430.",
+      "expected_text": "november 86 whiskey tango squawk 0430.",
       "wer_vs_truth": 0.0,
       "gate_close": "hangover",
-      "note": "squawk code assignment with NATO callsign"
+      "note": "squawk code assignment with NATO callsign",
+      "is_ownship": false
     }
   ]
 }

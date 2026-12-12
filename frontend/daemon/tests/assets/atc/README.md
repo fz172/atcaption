@@ -32,13 +32,17 @@ ten assets here verify token-identical transcripts with vs without pads.
 
 Real stack: crispasr 0.8.58 + `model-q8_0.gguf`, `beam_size=1`, EnergyGate
 defaults. Result: **10/10** — one utterance per clip, natural hangover close,
-WER ≤ 0.05 vs ground truth (8/10 exactly 0.00).
+no drops at fast pace. `expected_text` baselines were regenerated through the
+full harness path (hotword base layer + §6.5 normalization): WER ≤ 0.07 vs
+ground truth (8/10 exactly 0.00).
 
 ## Fields in `manifest.json`
 
 - `transcription` — ground truth (dataset `metadata.csv`).
-- `expected_text` — the deterministic model baseline **on the padded asset**;
-  this is the P2.3 regression golden (diff against it to catch changes).
+- `expected_text` — the deterministic pipeline baseline **on the padded asset**,
+  produced by `atcaption-harness --pacing fast` with the real stack (default
+  hotword base layer + §6.5 normalization); this is the P2.3 regression golden
+  (diff against it to catch changes).
 - `duration_total_s` / `duration_gated_s` — file length vs gated utterance.
 - `note` — which ATC dimension the clip exercises (clearance, taxi, hold
   short, squawk, NATO alphabet, in-cockpit conversation, …).

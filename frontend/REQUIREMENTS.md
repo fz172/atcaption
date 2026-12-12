@@ -564,7 +564,7 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 | --- | --- | --- |
 | P0 Foundations & toolchain | **5/5 ✅** | Flutter 3.47.9 + flutterpi_tool 0.13.0 pinned; ARM64 cross-build verified; IPC contract green on both sides; VERSION manifest; decisions recorded |
 | P1 Daemon core | **10/13** | P1.1–P1.4 ✅ (audio seam, energy gate, server supervisor, server backend) · P1.5 hotword stack ✅ · P1.6 airport overlay ✅ · P1.7 output pipeline ✅ · P1.8 settings store ✅ · P1.9 IPC server ✅ · P1.10 pause/resume ✅ · next: P1.11 diagnostics / P1.12 ALSA source / P1.13 GPS |
-| P2 Harness, doctor, dev launch | 0/6 | — |
+| P2 Harness, doctor, dev launch | **1/6** | P2.1 harness ✅ (both paces over the full 266-clip corpus; 10 committed test assets) · next: P2.2 latency report |
 | P3 Flutter UI | 0/10 | toolchain ready (P0.1); project scaffolded with contract + tests |
 | P4 Mac integration | 0/4 | — |
 | P5 Pi packaging | 0/7 | ARM64 bundle path already proven by P0.1 |
@@ -682,7 +682,7 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 
 | ID | Task | Ref | Done when |
 | --- | --- | --- | --- |
-| P2.1 | **`atcaption-harness` CLI:** input = WAV files / directory / playlist ("flight session"); ingest + resample; 1× real-time pacing default, `--pacing fast`/`Nx`; optional silence/noise pads; emits §7.1 wire-format events + JSONL transcript log; headless mode | §11.2 | `releases/atc_lora_dataset_v7/test/` corpus runs end-to-end headless at both paces |
+| P2.1 | ✅ | **`atcaption-harness` CLI:** input = WAV files / directory / playlist ("flight session"); ingest + resample; 1× real-time pacing default, `--pacing fast`/`Nx`; optional silence/noise pads; emits §7.1 wire-format events + JSONL transcript log; headless mode — **done: `harness.py` (input resolution incl. playlists + early missing-file validation; auto-sized inference queue so fast pacing never drops regression data — `--queue-maxsize` override; drop counting + `--strict`; `--events-out`/`--transcript-out` wire JSONL; `--socket` serves the live contract so a UI attaches unmodified)** | §11.2 | `releases/atc_lora_dataset_v7/test/` corpus runs end-to-end headless at both paces — **266 clips, exit 0 both paces: fast = 19 merged-session finals, 7.4 s wall; 1× = same 19 finals byte-identical (cross-pace determinism), 0 drops, wall 1093.2 s vs 1091.5 s audio (+0.2%), latency 64–423 ms typical; `--gap-sec 0.5` per-clip mode 265/266 finals; 23 harness tests incl. real-model run over the 10 committed assets matching manifest goldens** |
 | P2.2 | **Latency report:** per utterance — gate-open → first partial → final, plus inference duration and end-to-end; JSONL + human-readable summary; records the dev-machine baseline for §6.4 (including model-residency overhead) | §11.2, §6.4 | Report produced for the corpus; §6.4 targets computed and compared |
 | P2.3 | **Deterministic regression suite:** stored expected transcripts diffed per run; WER scoring reused from `training/benchmarks/`; CI-runnable headless | §11.2 | `harness regress` exits non-zero on unexpected transcript changes; passes on a clean tree |
 | P2.4 | **`atcaption doctor`:** model file + checksum, crispasr binary executable (platform-correct), hotword files, airport index, settings file, socket path writable, (production only) ALSA enumeration, VERSION string | §11.4 | Doctor passes on macOS; each check demonstrably fails with a clear message when broken |

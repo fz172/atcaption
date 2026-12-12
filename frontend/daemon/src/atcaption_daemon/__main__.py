@@ -9,7 +9,7 @@ connects to the socket and receives transcript/status events; commands
 Examples::
 
     # dev on macOS: replay a WAV at 1× with the real model server
-    uv run --project frontend/daemon python -m atcaption_daemon \\
+    uv run --project frontend/daemon atcaption-daemon \\
         --source file:releases/atc_lora_dataset_v7/test/<clip>.wav --pacing 1.0
 
     # production on the Pi (P1.12 lands the ALSA source)
@@ -23,19 +23,21 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-import shutil
 import signal
-import subprocess
 import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-_LOG = logging.getLogger("atcaption_daemon.main")
+from atcaption_daemon.launch import (
+    DEFAULT_MODEL,
+    build_stt_stack,
+    default_settings_path,
+    default_socket_path,
+    resolve_crispasr,
+)
 
-REPO_ROOT = Path(__file__).resolve().parents[4]
-DEFAULT_MODEL = REPO_ROOT / "releases" / "model" / "model-q8_0.gguf"
-DEFAULT_CRISPARS = REPO_ROOT / "models" / "crispasr" / "crispasr"
+_LOG = logging.getLogger("atcaption_daemon.main")
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,21 +52,6 @@ class DaemonConfig:
     config_path: Path
     log_level: str
     dry_run: bool
-
-
-def default_socket_path() -> Path:
-    """XDG runtime dir on the Pi; a per-user tmp dir elsewhere (dev macOS)."""
-    xdg = os.environ.get("XDG_RUNTIME_DIR")
-    if xdg:
-        return Path(xdg) / "atcaption" / "daemon.sock"
-    return Path("/tmp") / f"atcaption-{os.environ.get('USER', 'dev')}" / "daemon.sock"
-
-
-def default_settings_path() -> Path:
-    """XDG config dir convention (``~/.config/atcaption/settings.json``)."""
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    base = Path(xdg) if xdg else Path.home() / ".config"
-    return base / "atcaption" / "settings.json"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -128,40 +115,13 @@ def report_plan(cfg: DaemonConfig) -> None:
     print(f"  audio source : {cfg.source}" + (f" (pacing {pacing})" if cfg.source.startswith("file:") else ""))
     print(f"  IPC socket   : {cfg.socket_path}")
     print(f"  model        : {cfg.model_path}{' [present]' if cfg.model_path.is_file() else ' [MISSING]'}")
-    crisp = cfg.crispasr_bin or (DEFAULT_CRISPARS if DEFAULT_CRISPARS.is_file() else shutil.which("crispasr"))
+    try:
+        crisp = resolve_crispasr(cfg.crispasr_bin)
+    except FileNotFoundError:
+        crisp = None
     print(f"  crispasr bin : {crisp or '(not found — pass --crispasr-bin)'}")
     print(f"  settings     : {cfg.config_path}")
     print(f"  log level    : {cfg.log_level}")
-
-
-def _resolve_crispasr(cfg: DaemonConfig) -> Path:
-    if cfg.crispasr_bin is not None:
-        return cfg.crispasr_bin
-    if DEFAULT_CRISPARS.is_file():
-        return DEFAULT_CRISPARS
-    on_path = shutil.which("crispasr")
-    if on_path:
-        return Path(on_path)
-    raise SystemExit(
-        "crispasr binary not found (looked at models/crispasr/crispasr and PATH); "
-        "pass --crispasr-bin"
-    )
-
-
-def _version_string(model: Path) -> str:
-    """``<git-short-sha>+<model-file>`` — the ``state.version`` identity (§12.3)."""
-    try:
-        sha = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=True,
-        ).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        sha = ""
-    return f"{sha}+{model.name}" if sha else model.stem
 
 
 def run_daemon(cfg: DaemonConfig) -> int:
@@ -172,13 +132,9 @@ def run_daemon(cfg: DaemonConfig) -> int:
     from atcaption_daemon.ipc.server import IpcServer
     from atcaption_daemon.runtime import DaemonRuntime
     from atcaption_daemon.settings import SettingsStore
-    from atcaption_daemon.stt import CrispAsrServerSupervisor, ServerSpec, ServerTranscriber
 
     if cfg.source == "alsa":
         raise SystemExit("ALSA source lands with P1.12; use --source file:<path.wav> for now")
-    if not cfg.model_path.is_file():
-        raise SystemExit(f"model not found: {cfg.model_path}")
-    crispasr = _resolve_crispasr(cfg)
 
     # -- settings + hotwords ------------------------------------------------------
     store = SettingsStore(cfg.config_path)
@@ -190,28 +146,17 @@ def run_daemon(cfg: DaemonConfig) -> int:
     # -- audio source ----------------------------------------------------------------
     source = FileReplaySource([Path(cfg.source[5:])], pacing=cfg.pacing or None)
 
-    # -- STT: supervisor + server backend ----------------------------------------------
-    spec = ServerSpec(binary=crispasr, model=cfg.model_path)
-    supervisor = CrispAsrServerSupervisor(spec)
-    _LOG.info("starting crispasr server (%s)…", cfg.model_path.name)
-    supervisor.start()  # blocking until /health ok — seconds, logged with timing
-
-    def on_server_down() -> bool:
-        """Recovery hook: poke the watchdog, wait for a *different* child."""
-        victim = supervisor.pid
-        supervisor.poke()
-        return supervisor.wait_ready(timeout=180, since_pid=victim)
-
-    transcriber = ServerTranscriber(supervisor.base_url)
+    # -- STT: supervised server + backend (shared wiring, launch.py) ------------------
+    stack = build_stt_stack(model=cfg.model_path, crispasr_bin=cfg.crispasr_bin, logger=_LOG)
 
     # -- runtime + IPC ---------------------------------------------------------------------
     runtime = DaemonRuntime(
         source=source,
-        transcriber=transcriber,
+        transcriber=stack.transcriber,
         settings_store=store,
         stack_manager=stacks,
-        version=_version_string(cfg.model_path),
-        on_server_down=on_server_down,
+        version=stack.version,
+        on_server_down=stack.on_server_down,
     )
     ipc = IpcServer(
         cfg.socket_path,
@@ -248,7 +193,7 @@ def run_daemon(cfg: DaemonConfig) -> int:
     finally:
         runtime.stop()
         ipc.stop()
-        supervisor.stop()
+        stack.supervisor.stop()
         print("atcaption-daemon stopped.", flush=True)
     return rc
 
