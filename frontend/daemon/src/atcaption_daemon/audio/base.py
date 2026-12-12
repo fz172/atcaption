@@ -15,7 +15,7 @@ frames of ``FRAME_BYTES`` except possibly the last, which may be shorter.
 from __future__ import annotations
 
 import abc
-from typing import Iterator
+from typing import Callable, Iterator
 
 SAMPLE_RATE = 16_000
 CHANNELS = 1
@@ -35,7 +35,26 @@ class AudioSource(abc.ABC):
     consumer drives it. Stopping consumption stops production — for the ALSA
     source the subprocess blocks on a full pipe, which is the pause
     semantics of Q7 (capture halts while the UI is paused).
+
+    **Device diagnostics (§5, §9):** sources that monitor hardware (levels,
+    clipping, overruns, restarts) report through :attr:`diagnostics_hook` —
+    the runtime installs a hook that fans out to the UI (``diagnostics``
+    frame) and the diagnostic event log. Hook calls must never raise.
     """
+
+    #: ``(level, msg)`` sink — level is ``"info"|"warn"|"error"``. The runtime
+    #: sets this before ``open()``; ``None`` means nobody is listening.
+    diagnostics_hook: Callable[[str, str], None] | None = None
+
+    def _diag(self, level: str, msg: str) -> None:
+        """Emit one device diagnostic (swallows hook errors — capture lives on)."""
+        hook = self.diagnostics_hook
+        if hook is None:
+            return
+        try:
+            hook(level, msg)
+        except Exception:  # noqa: BLE001 — a broken sink must not kill capture
+            pass
 
     @abc.abstractmethod
     def open(self) -> None:

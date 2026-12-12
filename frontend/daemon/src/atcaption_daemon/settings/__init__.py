@@ -49,6 +49,9 @@ _FONT_RANGE = (10, 48)
 _CALLSIGN_MAX = 16
 _IDENT_MAX = 8
 
+#: NMEA baud rates accepted for ``gps_baud`` (9600 is the GPS-hat default).
+_GPS_BAUDS = (1200, 4800, 9600, 19200, 38400, 57600, 115200)
+
 
 @dataclass(frozen=True, slots=True)
 class Settings:
@@ -63,6 +66,12 @@ class Settings:
     logging_enabled: bool = False
     audio_device: str | None = None
     font_size: int = DEFAULT_FONT_SIZE
+    #: GPS HAT UART (e.g. ``/dev/serial0``); None = no GPS hardware (Q3 —
+    #: the no-GPS path must work fully unchanged).
+    gps_device: str | None = None
+    gps_baud: int = 9600
+    #: §9 diagnostic-log root; None → platform default (/var/lib/atcaption/logs).
+    logs_dir: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -75,6 +84,9 @@ class Settings:
             "logging_enabled": self.logging_enabled,
             "audio_device": self.audio_device,
             "font_size": self.font_size,
+            "gps_device": self.gps_device,
+            "gps_baud": self.gps_baud,
+            "logs_dir": self.logs_dir,
         }
 
 
@@ -119,6 +131,22 @@ def _sanitize(raw: dict[str, Any]) -> Settings:
     if not isinstance(device, str) or not device.strip():
         device = None
 
+    gps_device = raw.get("gps_device")
+    if not isinstance(gps_device, str) or not gps_device.strip():
+        gps_device = None  # None = no GPS hardware (Q3)
+
+    gps_baud = raw.get("gps_baud", 9600)
+    try:
+        gps_baud_i = int(gps_baud)
+    except (TypeError, ValueError):
+        gps_baud_i = 9600
+    if gps_baud_i not in _GPS_BAUDS:
+        gps_baud_i = 9600
+
+    logs_dir = raw.get("logs_dir")
+    if not isinstance(logs_dir, str) or not logs_dir.strip():
+        logs_dir = None
+
     font = raw.get("font_size", DEFAULT_FONT_SIZE)
     try:
         font_i = int(font)
@@ -136,6 +164,9 @@ def _sanitize(raw: dict[str, Any]) -> Settings:
         logging_enabled=raw.get("logging_enabled") is True,  # strict bool (§7.1 convention)
         audio_device=device,
         font_size=font_i,
+        gps_device=gps_device,
+        gps_baud=gps_baud_i,
+        logs_dir=logs_dir,
     )
 
 

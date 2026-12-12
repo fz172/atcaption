@@ -56,9 +56,12 @@ import time
 import uuid
 from collections import deque
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
 from atcaption_daemon.audio.gate import EnergyGate, UtteranceSegment
+from atcaption_daemon.diaglog import DEFAULT_LOGS_DIR, DiagnosticRecorder, settings_snapshot_hash
+from atcaption_daemon.gps import GPS_STALE_SEC, GpsFix, GpsSource, overlay_rebuild_needed
 from atcaption_daemon.hotwords.stack import HotwordStackManager, Location, sanitize_callsign
 from atcaption_daemon.ipc.contract import (
     Ack,
@@ -97,6 +100,14 @@ RX_LISTENING = "listening"
 RX_TRANSCRIBING = "transcribing"
 RX_PAUSED = "paused"
 RX_ERROR = "error"
+
+#: A fix older than this is not "active" for ``location_source`` (the feed's
+#: own staleness watchdog normally fires first; this is belt-and-braces).
+GPS_FIX_FRESH_SEC = 10.0
+
+#: Throttle for GPS fix acquired/lost diagnostic edges (a receiver flapping
+#: at the horizon must not spam the UI or the event log).
+GPS_EDGE_THROTTLE_SEC = 30.0
 
 #: Sentinel pushed to wake the worker for shutdown.
 _STOP = object()
@@ -137,6 +148,9 @@ class DaemonRuntime:
         buffer_n: int = MESSAGE_BUFFER_N,
         queue_maxsize: int = DEFAULT_QUEUE_MAXSIZE,
         gate_kwargs: dict[str, Any] | None = None,
+        logs_dir: Path | None = None,
+        gps: GpsSource | None = None,
+        gps_device: str | None = None,
         logger: logging.Logger | None = None,
     ) -> None:
         self._source = source
@@ -148,6 +162,9 @@ class DaemonRuntime:
         self._ipc = ipc
         self._emit = emit
         self._log = logger or _LOG
+        self._logs_dir_override = logs_dir
+        self._gps = gps  # injected (tests/dev); else built from settings in start()
+        self._gps_device_override = gps_device
 
         self._gate = EnergyGate(threshold=0.02, **(gate_kwargs or {}))
         self._queue: queue.Queue[Any] = queue.Queue(maxsize=max(1, queue_maxsize))
@@ -168,6 +185,22 @@ class DaemonRuntime:
         self._worker_busy = False
         self._settings: Settings = settings_store.current
         self._stream_started = False
+
+        # -- P1.11 diagnostic recorder (toggle-gated, §9) -------------------------
+        self._recorder: DiagnosticRecorder | None = None
+
+        # -- P1.13 GPS state (§8; churn rule decided 2026-12-11) -------------------
+        self._gps_lock = threading.Lock()
+        self._gps_fix: GpsFix | None = None
+        self._gps_fix_at = 0.0  # monotonic, last fix emission
+        self._gps_had_valid = False
+        self._gps_stale = False
+        self._gps_drives = False  # latest-wins: manual set_location suppresses GPS
+        self._gps_gain_at = 0.0  # throttle for "fix acquired" diagnostics
+        self._gps_lost_at = 0.0  # throttle for "fix lost" diagnostics (per direction:
+        # a lost right after a gained must still report — flapping is capped
+        # per edge, not across edges)
+        self._overlay_pos: tuple[float, float] | None = None  # last build position
 
     # -- lifecycle -----------------------------------------------------------------
 
@@ -215,6 +248,17 @@ class DaemonRuntime:
         self._gate.set_threshold(self._settings.squelch)
         self._apply_settings_to_stack()
 
+        # §9: diagnostic recording is toggle-gated, default OFF.
+        if self._settings.logging_enabled:
+            self._set_logging_enabled(True)
+
+        # §8/Q3: GPS is optional — no device configured means no GPS code runs.
+        self._start_gps()
+
+        # §5/§9: device-level diagnostics (clipping, overruns, restarts) fan
+        # out through the runtime → UI event + event log.
+        self._source.diagnostics_hook = self._on_source_diag
+
         self._source.open()
         self._capture_thread = threading.Thread(
             target=self._capture_loop, name="capture", daemon=True
@@ -226,6 +270,11 @@ class DaemonRuntime:
         self._worker_thread.start()
         self._set_rx(RX_LISTENING, self._source.describe())
         self._log.info("runtime started (source: %s)", self._source.describe())
+        self._record_runtime_event(
+            "info",
+            f"daemon started (version {self._version or 'unknown'}, source {self._source.describe()})",
+            event="daemon_started",
+        )
 
     def stop(self, grace_sec: float = 5.0) -> None:
         """Stop capture + worker; close the source. Idempotent.
@@ -240,6 +289,11 @@ class DaemonRuntime:
         self._stopping.set()
         self._paused.clear()
         self._resumed.set()  # wake anyone parked
+        if self._gps is not None:
+            try:
+                self._gps.close()
+            except Exception:  # noqa: BLE001 — shutdown must proceed
+                self._log.exception("gps.close raised")
         try:
             self._source.close()
         except Exception:  # noqa: BLE001 — shutdown must proceed
@@ -247,6 +301,8 @@ class DaemonRuntime:
         for t in (self._capture_thread, self._worker_thread):
             if t is not None and t.is_alive() and t is not threading.current_thread():
                 t.join(timeout=grace_sec)
+        self._record_runtime_event("info", "daemon stopped", event="daemon_stopped")
+        self._stop_recorder()
         self._log.info("runtime stopped")
 
     def wait(
@@ -342,6 +398,10 @@ class DaemonRuntime:
             )
         except OSError as exc:
             return Ack(cmd=cmd.TYPE, ok=False, error=f"settings write failed: {exc}")
+        # §8 latest-wins: an explicit manual location suppresses GPS-driven
+        # overlays until a fix moves ≥ (radius − 5) nm past this position.
+        with self._gps_lock:
+            self._gps_drives = False
         stack = self._apply_settings_to_stack()
         where = ident if ident else f"{lat:.4f},{lon:.4f}"
         self._emit_event(
@@ -396,8 +456,10 @@ class DaemonRuntime:
             self._settings = self._store.apply(logging_enabled=cmd.enabled)
         except OSError as exc:
             return Ack(cmd=cmd.TYPE, ok=False, error=f"settings write failed: {exc}")
-        # The gated JSONL/WAV logger itself lands with P1.11; the flag and
-        # its persistence are authoritative now.
+        # §9: the flag is authoritative either way; recorder start failure
+        # degrades to a warn diagnostic (the UI indicator still reflects the
+        # persisted flag, and the daemon keeps running).
+        self._set_logging_enabled(cmd.enabled)
         return Ack(cmd=cmd.TYPE, ok=True)
 
     # -- state snapshot (get_state / connect push) --------------------------------------
@@ -410,13 +472,23 @@ class DaemonRuntime:
             messages=list(self._buffer),
         )
 
-    @staticmethod
-    def _settings_wire(s: Settings) -> dict[str, Any]:
-        """Settings → the ``state.settings`` shape of the contract sample (§10)."""
+    def _settings_wire(self, s: Settings) -> dict[str, Any]:
+        """Settings → the ``state.settings`` shape of the contract sample (§10).
+
+        ``location_source`` (§8): ``"gps"`` while a valid, fresh fix drives
+        the overlay; ``"manual"`` when the user's location (airport code or
+        lat/lon) is what's in effect; ``None`` when neither exists.
+        """
         has_loc = s.location_ident is not None or (s.lat is not None and s.lon is not None)
+        if self._gps_drives and self._gps_fix_active():
+            source = "gps"
+        elif has_loc:
+            source = "manual"
+        else:
+            source = None
         return {
             "location": s.location_ident,
-            "location_source": "manual" if has_loc else None,
+            "location_source": source,
             "radius_nm": s.radius_nm,
             "callsign": s.callsign or None,
             "squelch": s.squelch,
@@ -466,7 +538,22 @@ class DaemonRuntime:
             self._submit(seg)
 
     def _submit(self, seg: UtteranceSegment) -> None:
-        item = (seg, time.time())
+        # §9: record the gated utterance BEFORE queueing (the capture thread
+        # is the only writer of segments; a recorder failure degrades logging,
+        # never capture). The WAV name correlates with the final via the
+        # queue item's ``audio_file``.
+        audio_file: str | None = None
+        rec = self._recorder
+        if rec is not None and rec.enabled:
+            try:
+                audio_file = rec.record_segment(
+                    seg.pcm,
+                    duration_sec=seg.duration_sec,
+                    utc_start=utc_now_z(seg.duration_sec),
+                )
+            except Exception:  # noqa: BLE001
+                self._log.exception("segment recording failed")
+        item = (seg, time.time(), audio_file)
         try:
             self._queue.put_nowait(item)
         except queue.Full:
@@ -502,7 +589,7 @@ class DaemonRuntime:
             self._process_segment(*item)
         self._worker_busy = False
 
-    def _process_segment(self, seg: UtteranceSegment, t_submit: float) -> None:
+    def _process_segment(self, seg: UtteranceSegment, t_submit: float, audio_file: str | None = None) -> None:
         self._worker_busy = True
         if not self._paused.is_set():
             self._set_rx(RX_TRANSCRIBING)
@@ -515,10 +602,10 @@ class DaemonRuntime:
                     seg.pcm, hotwords=stack.hotwords, hotwords_boost=stack.boost
                 )
             except Exception as exc:  # noqa: BLE001 — classified below
-                if not self._handle_transcription_error(exc, seg, stack, t_submit):
+                if not self._handle_transcription_error(exc, seg, stack, t_submit, audio_file):
                     return
             else:
-                self._emit_final(seg, result, t_submit)
+                self._emit_final(seg, result, t_submit, stack=stack, audio_file=audio_file)
         finally:
             self._worker_busy = False
             # Badge after the segment: still work queued → transcribing.
@@ -529,7 +616,12 @@ class DaemonRuntime:
                     self._set_rx(RX_LISTENING)
 
     def _handle_transcription_error(
-        self, exc: Exception, seg: UtteranceSegment, stack: Any, t_submit: float
+        self,
+        exc: Exception,
+        seg: UtteranceSegment,
+        stack: Any,
+        t_submit: float,
+        audio_file: str | None = None,
     ) -> bool:
         """Classify a transcribe failure. True → the segment was retried and
         succeeded (the retry path already emitted the final)."""
@@ -550,7 +642,7 @@ class DaemonRuntime:
                 except Exception as retry_exc:  # noqa: BLE001
                     self._fail_segment(retry_exc)
                     return False
-                self._emit_final(seg, result, t_submit)
+                self._emit_final(seg, result, t_submit, stack=stack, audio_file=audio_file)
                 return True
             self._fail_segment(exc if not recovered else ServerUnavailable("recovery timed out"))
             return False
@@ -564,7 +656,13 @@ class DaemonRuntime:
         self._set_rx(RX_ERROR, str(exc))
 
     def _emit_final(
-        self, seg: UtteranceSegment, result: Any, t_submit: float
+        self,
+        seg: UtteranceSegment,
+        result: Any,
+        t_submit: float,
+        *,
+        stack: Any,
+        audio_file: str | None = None,
     ) -> None:
         duration = result.audio_duration_sec
         if duration is None:
@@ -593,18 +691,55 @@ class DaemonRuntime:
             self._emit_event(
                 Diagnostics(level="warn", msg="transcript truncated by degeneration guard")
             )
+        # §9: transcripts.jsonl line for this final (recorder off → no-op).
+        rec = self._recorder
+        if rec is not None and rec.enabled:
+            try:
+                rec.record_final(
+                    utc_start=final.utc_start,
+                    text_final=proc.text,
+                    latency_ms=final.latency_ms,
+                    model_version=self._version,
+                    hotword_overlay_id=getattr(stack, "overlay_id", None),
+                    settings_hash=settings_snapshot_hash(self._settings),
+                    audio_file=audio_file,
+                )
+            except Exception:  # noqa: BLE001
+                self._log.exception("transcript logging failed")
         self._emit_event(final)
 
     # -- internals: shared --------------------------------------------------------------------
 
     def _apply_settings_to_stack(self) -> Any:
-        """Rebuild the hotword stack from the current settings; return it."""
+        """Rebuild the hotword stack from the effective settings; return it.
+
+        Also re-anchors ``_overlay_pos`` (the position the current overlay
+        was built from) — the GPS churn rule measures movement from there.
+        """
         s = self._settings
-        return self._stacks.update(
-            location=self._location_from_settings(),
+        stack = self._stacks.update(
+            location=self._effective_location(),
             radius_nm=s.radius_nm,
             callsign=s.callsign or None,
         )
+        loc = stack.location
+        with self._gps_lock:
+            self._overlay_pos = None if loc is None else (round(loc.lat, 4), round(loc.lon, 4))
+        return stack
+
+    def _effective_location(self) -> Location | None:
+        """§8: a valid, fresh GPS fix drives the overlay — unless the user
+        manually overrode it more recently (latest-wins; ``set_location``
+        clears ``_gps_drives`` until a fix moves past the churn threshold).
+        """
+        with self._gps_lock:
+            gps_drives = self._gps_drives
+        if gps_drives and self._gps_fix_active():
+            with self._gps_lock:
+                fix = self._gps_fix
+            if fix is not None and fix.valid:
+                return Location(round(fix.lat, 4), round(fix.lon, 4), "gps")
+        return self._location_from_settings()
 
     def _location_from_settings(self) -> Location | None:
         """The persisted location as a :class:`Location`, or None.
@@ -626,6 +761,230 @@ class DaemonRuntime:
             return Location(s.lat, s.lon, "manual", None)
         return None
 
+    # -- internals: GPS (P1.13, §8) ----------------------------------------------------------
+
+    def _start_gps(self) -> None:
+        """Bring up GPS **only** when a device is configured (Q3: the no-GPS
+        path runs byte-identical to before this feature existed)."""
+        if self._gps is not None:
+            # Injected source (tests / dev rigs): the runtime still owns the
+            # callback logic — wiring it here makes a simulated feed drive the
+            # *real* fix-handling path.
+            self._gps.set_callbacks(
+                on_fix=self._on_gps_fix, on_status=self._on_gps_status
+            )
+            try:
+                self._gps.start()
+            except Exception as exc:  # noqa: BLE001
+                self._emit_event(
+                    Diagnostics(level="warn", msg=f"GPS failed to start ({exc}); continuing without GPS")
+                )
+            return
+        device = self._gps_device_override or self._settings.gps_device
+        if not device:
+            return  # no hardware, no GPS code (§8/Q3)
+        baud = self._settings.gps_baud
+        try:
+            self._gps = GpsSource(
+                device=device,
+                baud=baud,
+                on_fix=self._on_gps_fix,
+                on_status=self._on_gps_status,
+                logger=self._log,
+            )
+            self._gps.start()
+            self._emit_event(
+                Diagnostics(level="info", msg=f"GPS enabled: {device} @ {baud} baud (§8)")
+            )
+        except Exception as exc:  # noqa: BLE001 — Q3: degrade, never die
+            self._gps = None
+            self._emit_event(
+                Diagnostics(
+                    level="warn",
+                    msg=f"GPS unavailable ({exc}); continuing without GPS (no-GPS path unchanged)",
+                )
+            )
+
+    def _on_gps_fix(self, fix: GpsFix) -> None:
+        """GPS reader-thread callback: validity edges + the churn rule.
+
+        Decided 2026-12-11: rebuild the airport overlay **only** when the fix
+        moved ≥ (radius − 5) nm since the last build; an inaccurate/invalid
+        fix never updates anything (the overlay holds).
+        """
+        radius = self._settings.radius_nm
+        with self._gps_lock:
+            self._gps_fix = fix
+            self._gps_fix_at = time.monotonic()
+            self._gps_stale = False
+            gained = fix.valid and not self._gps_had_valid
+            lost = (not fix.valid) and self._gps_had_valid
+            self._gps_had_valid = fix.valid
+            if fix.valid:
+                needed, reason = overlay_rebuild_needed(
+                    fix=fix, last_build_pos=self._overlay_pos, radius_nm=radius
+                )
+                pos = (round(fix.lat, 4), round(fix.lon, 4))
+            else:
+                needed, reason, pos = False, "", None
+            if gained:
+                if time.monotonic() - self._gps_gain_at >= GPS_EDGE_THROTTLE_SEC:
+                    self._gps_gain_at = time.monotonic()
+                else:
+                    gained = False
+            if lost:
+                if time.monotonic() - self._gps_lost_at >= GPS_EDGE_THROTTLE_SEC:
+                    self._gps_lost_at = time.monotonic()
+                else:
+                    lost = False
+
+        if gained:
+            self._emit_event(
+                Diagnostics(
+                    level="info",
+                    msg=(
+                        f"GPS fix acquired ({fix.lat:.4f},{fix.lon:.4f}, "
+                        f"quality={fix.quality}, {fix.num_sats} sats)"
+                    ),
+                )
+            )
+        if lost:
+            self._emit_event(
+                Diagnostics(
+                    level="info",
+                    msg="GPS fix invalid/lost; holding last overlay (no update)",
+                )
+            )
+        if not needed or pos is None:
+            return
+        # Rebuild from the GPS position (atomic swap — in-flight inference is
+        # unaffected, §8); GPS reclaims "drives" from any manual override.
+        stack = self._stacks.update(
+            location=Location(pos[0], pos[1], "gps"),
+            radius_nm=radius,
+            callsign=self._settings.callsign or None,
+        )
+        with self._gps_lock:
+            self._overlay_pos = pos
+            self._gps_drives = True
+        self._emit_event(
+            Diagnostics(
+                level="info",
+                msg=(
+                    f"hotword overlay rebuilt from GPS fix: {reason} "
+                    f"(overlay {stack.overlay_id}, {stack.layer_counts.get('overlay', 0)} airports)"
+                ),
+            )
+        )
+
+    def _on_gps_status(self, status: str) -> None:
+        if status == "stale":
+            with self._gps_lock:
+                had = self._gps_had_valid
+                fresh_edge = not self._gps_stale
+                self._gps_stale = True
+            if had and fresh_edge:
+                self._emit_event(
+                    Diagnostics(
+                        level="info",
+                        msg=(
+                            f"GPS feed silent >{GPS_STALE_SEC:.0f}s; "
+                            "holding last overlay (no update)"
+                        ),
+                    )
+                )
+        elif status == "active":
+            with self._gps_lock:
+                self._gps_stale = False
+
+    def _gps_fix_active(self) -> bool:
+        """A valid fix that is neither stale nor aged out (for state/reporting)."""
+        with self._gps_lock:
+            fix = self._gps_fix
+            if fix is None or not fix.valid or self._gps_stale:
+                return False
+            return (time.monotonic() - self._gps_fix_at) <= GPS_FIX_FRESH_SEC
+
+    # -- internals: diagnostic recording (P1.11, §9) ------------------------------------------
+
+    def _recorder_root(self) -> Path:
+        if self._logs_dir_override is not None:
+            return Path(self._logs_dir_override)
+        if self._settings.logs_dir:
+            return Path(self._settings.logs_dir)
+        return DEFAULT_LOGS_DIR
+
+    def _set_logging_enabled(self, enabled: bool) -> None:
+        """Apply the §9 toggle: recorder on/off, indicator event out.
+
+        Order matters: the recorder starts *first* so the "recording ON"
+        diagnostic is itself captured in events.jsonl; on start failure the
+        warn diagnostic is the whole story (no false "ON" indicator).
+        """
+        if enabled:
+            root = self._recorder_root()
+            if self._start_recorder():
+                self._emit_event(
+                    Diagnostics(level="info", msg=f"diagnostic recording ON → {root} (§9)")
+                )
+        else:
+            self._stop_recorder()
+            self._emit_event(Diagnostics(level="info", msg="diagnostic recording OFF"))
+
+    def _start_recorder(self) -> bool:
+        rec = self._recorder
+        if rec is not None and rec.enabled:
+            return True
+        candidate = DiagnosticRecorder(self._recorder_root(), logger=self._log)
+        try:
+            candidate.start()
+        except OSError as exc:
+            self._emit_event(
+                Diagnostics(
+                    level="warn",
+                    msg=f"diagnostic logging unavailable ({exc}); continuing without it",
+                )
+            )
+            return False
+        self._recorder = candidate
+        try:
+            candidate.record_event(
+                "info", f"diagnostic recording started → {candidate.root}",
+                event="recording_started",
+            )
+        except Exception:  # noqa: BLE001
+            self._log.exception("recording_started event failed")
+        return True
+
+    def _stop_recorder(self) -> None:
+        rec, self._recorder = self._recorder, None
+        if rec is None:
+            return
+        try:
+            if rec.enabled:
+                rec.record_event("info", "diagnostic recording stopped", event="recording_stopped")
+        except Exception:  # noqa: BLE001
+            self._log.exception("recording_stopped event failed")
+        try:
+            rec.stop()
+        except Exception:  # noqa: BLE001
+            self._log.exception("recorder stop failed")
+
+    def _record_runtime_event(self, level: str, msg: str, *, event: str) -> None:
+        """§9 event-log line for runtime lifecycle (recorder off → no-op)."""
+        rec = self._recorder
+        if rec is None or not rec.enabled:
+            return
+        try:
+            rec.record_event(level, msg, event=event)
+        except Exception:  # noqa: BLE001
+            self._log.exception("runtime event logging failed")
+
+    def _on_source_diag(self, level: str, msg: str) -> None:
+        """AudioSource diagnostics hook (§5): device clipping/overruns/restarts
+        fan out to the UI and the event log through the same funnel."""
+        self._emit_event(Diagnostics(level=level, msg=msg))
+
     def _set_rx(self, state: str, detail: str = "") -> None:
         with self._rx_lock:
             if self._rx == state:
@@ -634,6 +993,20 @@ class DaemonRuntime:
         self._emit_event(Status(state=state, detail=detail))
 
     def _emit_event(self, frame: Frame) -> None:
+        # §9: every diagnostics frame also lands in events.jsonl (recorder
+        # off → no-op) and the daemon log (a bare headless daemon has no UI
+        # client — console is the only place device warnings can surface).
+        if isinstance(frame, Diagnostics):
+            level = frame.level if frame.level in ("info", "warn", "error") else "info"
+            getattr(self._log, {"info": "info", "warn": "warning", "error": "error"}[level])(
+                "diagnostics: %s", frame.msg
+            )
+            rec = self._recorder
+            if rec is not None and rec.enabled:
+                try:
+                    rec.record_event(frame.level, frame.msg, source="runtime")
+                except Exception:  # noqa: BLE001
+                    self._log.exception("event logging failed")
         if self._ipc is not None:
             try:
                 self._ipc.broadcast(frame)

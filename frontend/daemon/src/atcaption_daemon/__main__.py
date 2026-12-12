@@ -8,12 +8,13 @@ connects to the socket and receives transcript/status events; commands
 
 Examples::
 
+    # production on the Pi: ALSA capture (device from settings, or explicit)
+    atcaption-daemon --source alsa
+    atcaption-daemon --source alsa:plughw:2,0 --gps-device /dev/serial0
+
     # dev on macOS: replay a WAV at 1× with the real model server
     uv run --project frontend/daemon atcaption-daemon \\
         --source file:releases/atc_lora_dataset_v7/test/<clip>.wav --pacing 1.0
-
-    # production on the Pi (P1.12 lands the ALSA source)
-    atcaption-daemon --source alsa
 
 ``--dry-run`` keeps the P0 planning report; ``--version`` prints the version.
 """
@@ -44,7 +45,7 @@ _LOG = logging.getLogger("atcaption_daemon.main")
 class DaemonConfig:
     """Resolved daemon configuration."""
 
-    source: str  # "alsa" | "file:<path>"
+    source: str  # "alsa[:<device>]" | "file:<path>"
     pacing: float
     socket_path: Path
     model_path: Path
@@ -52,6 +53,8 @@ class DaemonConfig:
     config_path: Path
     log_level: str
     dry_run: bool
+    gps_device: str | None = None  # CLI override of settings.gps_device
+    logs_dir: Path | None = None  # CLI override of settings.logs_dir (§9)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -62,7 +65,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--source",
         default="alsa",
-        help='audio source: "alsa" (production, P1.12) or "file:<path.wav>" (dev replay, §7.3)',
+        help=(
+            'audio source: "alsa[:<device>]" (production capture via arecord, §5; '
+            'device defaults to settings.audio_device) or "file:<path.wav>" (dev replay, §7.3)'
+        ),
     )
     p.add_argument(
         "--pacing",
@@ -74,6 +80,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--model", type=Path, default=None, help="path to model GGUF (default: config)")
     p.add_argument("--crispasr-bin", type=Path, default=None, help="path to the crispasr binary")
     p.add_argument("--config", type=Path, default=None, help="daemon settings JSON (§7.2, B1)")
+    p.add_argument(
+        "--gps-device",
+        default=None,
+        help="GPS UART for NMEA fixes, e.g. /dev/serial0 (overrides settings.gps_device; §8)",
+    )
+    p.add_argument(
+        "--logs-dir",
+        type=Path,
+        default=None,
+        help="diagnostic-log root (§9; overrides settings.logs_dir, default /var/lib/atcaption/logs)",
+    )
     p.add_argument(
         "--atcaption-src",
         type=Path,
@@ -88,8 +105,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def resolve_config(args: argparse.Namespace) -> DaemonConfig:
     source = args.source
-    if source != "alsa" and not source.startswith("file:"):
-        raise SystemExit(f"--source must be 'alsa' or 'file:<path>', got '{source}'")
+    if source != "alsa" and not source.startswith(("file:", "alsa:")):
+        raise SystemExit(f"--source must be 'alsa[:<device>]' or 'file:<path>', got '{source}'")
     if source.startswith("file:") and not Path(source[5:]).is_file():
         raise SystemExit(f"file source not found: {source[5:]}")
     if args.crispasr_bin is not None and not args.crispasr_bin.is_file():
@@ -105,14 +122,26 @@ def resolve_config(args: argparse.Namespace) -> DaemonConfig:
         config_path=args.config or default_settings_path(),
         log_level=args.log_level,
         dry_run=args.dry_run,
+        gps_device=args.gps_device,
+        logs_dir=args.logs_dir,
     )
 
 
 def report_plan(cfg: DaemonConfig) -> None:
     """Print what the daemon would do (``--dry-run``)."""
+    import shutil
+
     print("atcaption-daemon startup plan:")
     pacing = "fast" if not cfg.pacing else f"{cfg.pacing}x"
-    print(f"  audio source : {cfg.source}" + (f" (pacing {pacing})" if cfg.source.startswith("file:") else ""))
+    if cfg.source.startswith("file:"):
+        src_line = f"{cfg.source} (pacing {pacing})"
+    elif cfg.source.startswith("alsa:"):
+        src_line = f"{cfg.source}"
+    else:
+        src_line = "alsa (device from settings.audio_device)"
+    print(f"  audio source : {src_line}")
+    if cfg.source.startswith("alsa") and shutil.which("arecord") is None:
+        print("  ⚠ arecord not on PATH — ALSA capture needs the Pi (ALSA userland)")
     print(f"  IPC socket   : {cfg.socket_path}")
     print(f"  model        : {cfg.model_path}{' [present]' if cfg.model_path.is_file() else ' [MISSING]'}")
     try:
@@ -121,6 +150,10 @@ def report_plan(cfg: DaemonConfig) -> None:
         crisp = None
     print(f"  crispasr bin : {crisp or '(not found — pass --crispasr-bin)'}")
     print(f"  settings     : {cfg.config_path}")
+    if cfg.gps_device:
+        print(f"  gps device   : {cfg.gps_device} (CLI override)")
+    if cfg.logs_dir:
+        print(f"  logs dir     : {cfg.logs_dir} (CLI override)")
     print(f"  log level    : {cfg.log_level}")
 
 
@@ -133,9 +166,6 @@ def run_daemon(cfg: DaemonConfig) -> int:
     from atcaption_daemon.runtime import DaemonRuntime
     from atcaption_daemon.settings import SettingsStore
 
-    if cfg.source == "alsa":
-        raise SystemExit("ALSA source lands with P1.12; use --source file:<path.wav> for now")
-
     # -- settings + hotwords ------------------------------------------------------
     store = SettingsStore(cfg.config_path)
     settings = store.load()
@@ -143,8 +173,16 @@ def run_daemon(cfg: DaemonConfig) -> int:
         _LOG.warning("settings corrupt, using defaults: %s", store.last_load_error)
     stacks = HotwordStackManager()
 
-    # -- audio source ----------------------------------------------------------------
-    source = FileReplaySource([Path(cfg.source[5:])], pacing=cfg.pacing or None)
+    # -- audio source (§5/§7.3: the ONE platform seam) --------------------------------
+    if cfg.source.startswith("alsa"):
+        from atcaption_daemon.audio.alsa import DEFAULT_DEVICE, AlsaLiveSource
+
+        # explicit "alsa:<device>" wins over settings.audio_device (§5).
+        explicit = cfg.source.split(":", 1)[1] if ":" in cfg.source else None
+        device = explicit or settings.audio_device or DEFAULT_DEVICE
+        source = AlsaLiveSource(device)
+    else:
+        source = FileReplaySource([Path(cfg.source[5:])], pacing=cfg.pacing or None)
 
     # -- STT: supervised server + backend (shared wiring, launch.py) ------------------
     stack = build_stt_stack(model=cfg.model_path, crispasr_bin=cfg.crispasr_bin, logger=_LOG)
@@ -157,6 +195,8 @@ def run_daemon(cfg: DaemonConfig) -> int:
         stack_manager=stacks,
         version=stack.version,
         on_server_down=stack.on_server_down,
+        logs_dir=cfg.logs_dir,
+        gps_device=cfg.gps_device,
     )
     ipc = IpcServer(
         cfg.socket_path,
