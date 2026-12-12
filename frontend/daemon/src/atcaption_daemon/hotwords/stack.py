@@ -41,6 +41,7 @@ __all__ = [
     "HotwordStack",
     "HotwordStackManager",
     "Location",
+    "sanitize_callsign",
 ]
 
 #: B5 default hotword radius (§4 #3).
@@ -135,6 +136,11 @@ def _sanitize_callsign(raw: str | None) -> str | None:
     return s
 
 
+#: Public alias — the IPC command layer validates ``set_callsign`` with this
+#: (reject, never truncate) before touching the settings store (B2).
+sanitize_callsign = _sanitize_callsign
+
+
 def _dedup(phrases: list[str]) -> list[str]:
     """Case-insensitive dedup, first occurrence wins, order preserved."""
     seen: set[str] = set()
@@ -191,6 +197,15 @@ class HotwordStackManager:
         """The stack snapshot for the next request (atomic reference read)."""
         with self._lock:
             return self._stack
+
+    def find_airport(self, ident: str):
+        """Case-insensitive ident lookup in the loaded airport index.
+
+        Backs the ``set_location`` command (§8): None when the ident is not
+        in the index — the caller rejects, it never guesses. Returns None
+        when no index was loaded (:code:`load_index=False`).
+        """
+        return overlay_mod.find_by_ident(self._records, ident)
 
     def update(
         self,

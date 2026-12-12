@@ -27,6 +27,7 @@ from atcaption_daemon.ipc.contract import (
     decode_line,
     encode_frame,
 )
+from atcaption_daemon.ipc.server import ClientHandle, IpcServerError, IpcServer
 
 __all__ = [
     "COMMAND_TYPES",
@@ -35,12 +36,15 @@ __all__ = [
     "EVENT_TYPES",
     "RX_STATES",
     "Ack",
+    "ClientHandle",
     "Command",
     "ContractError",
     "Diagnostics",
     "Event",
     "Frame",
     "GetState",
+    "IpcServer",
+    "IpcServerError",
     "Pause",
     "Resume",
     "SetCallsign",
