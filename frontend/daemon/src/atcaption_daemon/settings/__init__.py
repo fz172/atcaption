@@ -39,7 +39,10 @@ DEFAULT_RADIUS_NM = 50.0
 DEFAULT_SQUELCH = 0.02
 DEFAULT_FONT_SIZE = 16
 
-_RADIUS_RANGE = (1.0, 500.0)
+#: Hotword radius clamp (decided 2026-12-11): 20–100 nm. The shared contract
+#: decoder only range-checks ``> 0``; this store is the authoritative clamp
+#: (§7.2 — invalid values clamp to the range, never reject).
+_RADIUS_RANGE = (20.0, 100.0)
 _SQUELCH_RANGE = (0.0005, 1.0)
 _FONT_RANGE = (10, 48)
 #: Same cap as the hotword stack's callsign validation (reject, never truncate).

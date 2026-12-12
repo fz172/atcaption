@@ -148,10 +148,12 @@ def test_save_creates_missing_parent(tmp_path):
 def test_clamping_and_validation(store_path):
     store = SettingsStore(store_path)
     store.load()
-    s = store.apply(radius_nm=0.1)  # below floor → clamp to 1.0
-    assert s.radius_nm == 1.0
-    s = store.apply(radius_nm=1e9)  # above ceiling → 500
-    assert s.radius_nm == 500.0
+    s = store.apply(radius_nm=0.1)  # below floor → clamp to 20 (range 20–100)
+    assert s.radius_nm == 20.0
+    s = store.apply(radius_nm=1e9)  # above ceiling → 100
+    assert s.radius_nm == 100.0
+    s = store.apply(radius_nm=10)  # inside old range, below new floor
+    assert s.radius_nm == 20.0
     s = store.apply(squelch=5.0)  # above (0,1] → 1.0
     assert s.squelch == 1.0
     s = store.apply(squelch=-1)  # below → floor
