@@ -55,6 +55,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
@@ -80,6 +81,7 @@ from atcaption_daemon.ipc.contract import (
     Status,
     TranscriptFinal,
 )
+from atcaption_daemon.latency import LatencyCollector, LatencyRow
 from atcaption_daemon.pipeline.output import process_final
 from atcaption_daemon.settings import Settings, SettingsStore
 from atcaption_daemon.stt.server_backend import ServerUnavailable
@@ -111,6 +113,23 @@ GPS_EDGE_THROTTLE_SEC = 30.0
 
 #: Sentinel pushed to wake the worker for shutdown.
 _STOP = object()
+
+
+@dataclass(slots=True)
+class _Pending:
+    """A queued utterance with every timestamp the latency report needs (P2.2).
+
+    ``wall_open`` is the wall clock of the gate-open transition (tracked by
+    the capture loop via :attr:`EnergyGate.state` — the gate itself stays
+    pure logic, no clock inside). ``t_start`` is stamped by the worker at
+    pickup (queue dwell).
+    """
+
+    seg: UtteranceSegment
+    t_submit: float
+    audio_file: str | None = None
+    wall_open: float | None = None
+    t_start: float = 0.0
 
 
 class TranscriberBackend(Protocol):
@@ -151,6 +170,7 @@ class DaemonRuntime:
         logs_dir: Path | None = None,
         gps: GpsSource | None = None,
         gps_device: str | None = None,
+        latency: LatencyCollector | None = None,
         logger: logging.Logger | None = None,
     ) -> None:
         self._source = source
@@ -201,6 +221,10 @@ class DaemonRuntime:
         # a lost right after a gained must still report — flapping is capped
         # per edge, not across edges)
         self._overlay_pos: tuple[float, float] | None = None  # last build position
+
+        # -- P2.2 latency collection (opt-in; §11.2/§6.4) ----------------------------
+        self._latency = latency
+        self._utter_wall_open: float | None = None  # gate-open transition, capture thread
 
     # -- lifecycle -----------------------------------------------------------------
 
@@ -523,8 +547,16 @@ class DaemonRuntime:
                     break
                 if not self._stream_started:
                     self._stream_started = True
-                for seg in self._gate.push(frame):
-                    self._submit(seg)
+                # P2.2: watch the gate-open transition (the gate stays pure
+                # logic — no clock inside it); the wall time rides along with
+                # the segment all the way to the latency report.
+                was_open = self._gate.state == "open"
+                segs = self._gate.push(frame)
+                for seg in segs:
+                    self._submit(seg, self._utter_wall_open)
+                    self._utter_wall_open = None
+                if not was_open and self._gate.state == "open":
+                    self._utter_wall_open = time.time()
             # End of stream (or stop): flush a still-open utterance.
             self._flush_gate()
         except Exception:  # noqa: BLE001 — never let the thread die silently
@@ -535,9 +567,10 @@ class DaemonRuntime:
     def _flush_gate(self) -> None:
         seg = self._gate.flush()
         if seg is not None:
-            self._submit(seg)
+            self._submit(seg, self._utter_wall_open)
+            self._utter_wall_open = None
 
-    def _submit(self, seg: UtteranceSegment) -> None:
+    def _submit(self, seg: UtteranceSegment, wall_open: float | None = None) -> None:
         # §9: record the gated utterance BEFORE queueing (the capture thread
         # is the only writer of segments; a recorder failure degrades logging,
         # never capture). The WAV name correlates with the final via the
@@ -553,7 +586,7 @@ class DaemonRuntime:
                 )
             except Exception:  # noqa: BLE001
                 self._log.exception("segment recording failed")
-        item = (seg, time.time(), audio_file)
+        item = _Pending(seg=seg, t_submit=time.time(), audio_file=audio_file, wall_open=wall_open)
         try:
             self._queue.put_nowait(item)
         except queue.Full:
@@ -586,10 +619,11 @@ class DaemonRuntime:
                 continue
             if item is _STOP:
                 break
-            self._process_segment(*item)
+            item.t_start = time.time()  # P2.2: queue dwell = t_start − t_submit
+            self._process_segment(item)
         self._worker_busy = False
 
-    def _process_segment(self, seg: UtteranceSegment, t_submit: float, audio_file: str | None = None) -> None:
+    def _process_segment(self, p: _Pending) -> None:
         self._worker_busy = True
         if not self._paused.is_set():
             self._set_rx(RX_TRANSCRIBING)
@@ -599,13 +633,13 @@ class DaemonRuntime:
             stack = self._stacks.current()
             try:
                 result = self._transcriber.transcribe(
-                    seg.pcm, hotwords=stack.hotwords, hotwords_boost=stack.boost
+                    p.seg.pcm, hotwords=stack.hotwords, hotwords_boost=stack.boost
                 )
             except Exception as exc:  # noqa: BLE001 — classified below
-                if not self._handle_transcription_error(exc, seg, stack, t_submit, audio_file):
+                if not self._handle_transcription_error(exc, p, stack):
                     return
             else:
-                self._emit_final(seg, result, t_submit, stack=stack, audio_file=audio_file)
+                self._emit_final(p, result, stack=stack)
         finally:
             self._worker_busy = False
             # Badge after the segment: still work queued → transcribing.
@@ -616,12 +650,7 @@ class DaemonRuntime:
                     self._set_rx(RX_LISTENING)
 
     def _handle_transcription_error(
-        self,
-        exc: Exception,
-        seg: UtteranceSegment,
-        stack: Any,
-        t_submit: float,
-        audio_file: str | None = None,
+        self, exc: Exception, p: _Pending, stack: Any
     ) -> bool:
         """Classify a transcribe failure. True → the segment was retried and
         succeeded (the retry path already emitted the final)."""
@@ -637,12 +666,12 @@ class DaemonRuntime:
             if recovered and not self._stopping.is_set():
                 try:
                     result = self._transcriber.transcribe(
-                        seg.pcm, hotwords=stack.hotwords, hotwords_boost=stack.boost
+                        p.seg.pcm, hotwords=stack.hotwords, hotwords_boost=stack.boost
                     )
                 except Exception as retry_exc:  # noqa: BLE001
                     self._fail_segment(retry_exc)
                     return False
-                self._emit_final(seg, result, t_submit, stack=stack, audio_file=audio_file)
+                self._emit_final(p, result, stack=stack)
                 return True
             self._fail_segment(exc if not recovered else ServerUnavailable("recovery timed out"))
             return False
@@ -655,20 +684,13 @@ class DaemonRuntime:
         self._emit_event(Diagnostics(level="error", msg=f"transcription failed: {exc}"))
         self._set_rx(RX_ERROR, str(exc))
 
-    def _emit_final(
-        self,
-        seg: UtteranceSegment,
-        result: Any,
-        t_submit: float,
-        *,
-        stack: Any,
-        audio_file: str | None = None,
-    ) -> None:
+    def _emit_final(self, p: _Pending, result: Any, *, stack: Any) -> None:
+        seg = p.seg
         duration = result.audio_duration_sec
         if duration is None:
             duration = seg.duration_sec
         proc = process_final(result.text, duration_sec=duration)
-        latency_ms = max(0, int((time.time() - t_submit) * 1000))
+        latency_ms = max(0, int((time.time() - p.t_submit) * 1000))
         callsign = self._settings.callsign
         is_ownship = bool(callsign) and callsign.casefold() in proc.text.casefold()
         final = TranscriptFinal(
@@ -702,10 +724,35 @@ class DaemonRuntime:
                     model_version=self._version,
                     hotword_overlay_id=getattr(stack, "overlay_id", None),
                     settings_hash=settings_snapshot_hash(self._settings),
-                    audio_file=audio_file,
+                    audio_file=p.audio_file,
                 )
             except Exception:  # noqa: BLE001
                 self._log.exception("transcript logging failed")
+        # P2.2 (§11.2/§6.4): latency row — collector detached → no-op. The
+        # "first partial" leg is honestly N/A: server mode has no streaming
+        # partials, so the measured legs are gate-open → gate-close → final.
+        col = self._latency
+        if col is not None:
+            try:
+                inf = getattr(result, "latency_sec", None)
+                inference_ms = float(inf) * 1000 if isinstance(inf, (int, float)) else None
+                col.record(
+                    LatencyRow(
+                        id=final.id,
+                        utc_start=final.utc_start,
+                        audio_sec=float(duration),
+                        gate_ms=(p.t_submit - p.wall_open) * 1000 if p.wall_open is not None else None,
+                        queue_ms=(p.t_start - p.t_submit) * 1000 if p.t_start else None,
+                        inference_ms=inference_ms,
+                        e2e_ms=float(latency_ms),
+                        open_to_final_ms=(time.time() - p.wall_open) * 1000
+                        if p.wall_open is not None
+                        else None,
+                        decode_x_rt=(duration * 1000 / inference_ms) if inference_ms else None,
+                    )
+                )
+            except Exception:  # noqa: BLE001
+                self._log.exception("latency recording failed")
         self._emit_event(final)
 
     # -- internals: shared --------------------------------------------------------------------

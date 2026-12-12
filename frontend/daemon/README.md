@@ -23,15 +23,28 @@ Unix-socket IPC server for the Flutter UI (§7).
 src/atcaption_daemon/
   __main__.py          CLI entrypoint (atcaption-daemon)
   shared.py            runtime loader for the shared atcaption pure-stdlib modules
+  launch.py            shared STT-stack wiring (supervisor + backend + version)
+  runtime.py           DaemonRuntime: capture + inference worker, GPS churn rule,
+                       recorder/latency wiring (§5/§8/§9)
+  harness.py           atcaption-harness CLI (§11.2): replay, pacing, wire JSONL,
+                       --socket, --latency-out
+  latency.py           per-utterance latency rows + §6.4 reporting (P2.2)
+  diaglog.py           DiagnosticRecorder (§9): WAV segments + transcripts/events JSONL
+  gps.py               NMEA parsing/validity + serial/file/list feeds, churn rule (§8)
   ipc/contract.py      wire contract (§7.1) — mirror of frontend/ipc/contract.json
-  audio/               AudioSource seam (§7.3): base, wav_io, file_replay, gate (energy gate, §6.3)
+  ipc/server.py        Unix-socket IPC server (§7)
+  audio/               AudioSource seam (§7.3): base, wav_io, file_replay, alsa
+                       (arecord subprocess, Pi), gate (energy gate, §6.3)
   stt/                 supervisor.py (crispasr --server lifecycle, §6.1) +
                        server_backend.py (POST /inference client, per-request hotwords)
   hotwords/            overlay.py (airport overlay generator, §8/P1.6) +
                        stack.py (four-layer hotword stack manager, §8/P1.5)
   pipeline/            output.py (§6.5: guard → post-normalize, B4 partial/final split)
   settings/            unified daemon settings store (§7.2/B1: atomic JSON, corrupt→defaults)
-tests/                 pytest suites (contract, shared, audio, gate, stt, hotwords, pipeline, settings)
+tests/                 pytest suites (contract, shared, audio, gate, stt, hotwords,
+                       pipeline, settings, runtime, IPC, diaglog, gps, alsa, harness,
+                       latency) + committed test assets (tests/assets/atc/)
+reports/               latency-baseline-2026-12-12.{md,jsonl} — §6.4 dev baseline (P2.2)
 tools/
   demo_replay.py       manual smoke: WAV → AudioSource → EnergyGate segmentation
   demo_server.py       manual smoke: live supervisor + backend vs the real binary
@@ -54,6 +67,10 @@ uv run atcaption-daemon --dry-run --source file:releases/atc_lora_dataset_v7/tes
 # tests
 uv run --project frontend/daemon pytest
 
+# headless harness (§11.2): replay a corpus at 1× and dump the §6.4 latency report
+uv run --project frontend/daemon atcaption-harness \
+  ../../releases/atc_lora_dataset_v7/test --pacing 1.0 --latency-out /tmp/latency.jsonl
+
 # manual smokes (also run under any system python3 ≥ 3.11 — stdlib only)
 ./frontend/daemon/tools/demo_replay.py --pacing 1.0   # gating on a real clip
 ./frontend/daemon/tools/demo_server.py                # full STT path vs real binary
@@ -61,10 +78,11 @@ uv run --project frontend/daemon pytest
 
 ## Status
 
-P0 complete + P1.1–P1.8 done (REQUIREMENTS §15): entrypoint, shared-module
-loader, IPC contract, audio seam + energy gate, `crispasr --server` supervisor
-+ server-mode backend (live-verified: ready timing, no-reload latency, kill -9
-auto-recovery, CLI batch parity), four-layer hotword stack + airport overlay
-(§8), output pipeline (§6.5/B4), and the unified settings store (§7.2/B1).
-**142 tests green.** Next: P1.9 IPC server + P1.10 pause/resume — the pieces
-that make the daemon runnable end-to-end.
+P0 + P1 (13/13) + P2.1–P2.2 done (REQUIREMENTS §15): the full daemon core —
+audio seam (ALSA + file replay), energy gate, STT supervisor + server-mode
+backend, hotword stack + GPS-driven airport overlay, output pipeline, settings
+store, IPC server, pause/resume, diagnostic logging (§9), GPS (§8) — plus the
+test harness and the §6.4 latency baseline (`reports/latency-baseline-
+2026-12-12.md`: e2e p50 141 ms / p90 1.0 s on the dev machine, within the
+≤ 4 s target; Pi 5 hardware verification pending). **268 tests green.**
+Next: P2.3 regression suite.

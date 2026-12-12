@@ -62,6 +62,7 @@ from atcaption_daemon.audio.file_replay import FileReplaySource
 from atcaption_daemon.hotwords.stack import HotwordStackManager
 from atcaption_daemon.ipc.contract import encode_frame
 from atcaption_daemon.ipc.server import IpcServer
+from atcaption_daemon.latency import LatencyCollector, format_summary_section
 from atcaption_daemon.launch import (
     SttStack,
     build_stt_stack,
@@ -213,6 +214,8 @@ class HarnessConfig:
     #: makes capture outrun the STT worker; the production drop-oldest queue
     #: would silently lose regression data). See run_harness.
     queue_maxsize: int | None = None
+    #: P2.2: per-utterance latency rows (JSONL) + summary (§11.2/§6.4).
+    latency_out: Path | None = None
 
 
 @dataclass(slots=True)
@@ -228,6 +231,8 @@ class HarnessResult:
     latency_ms: list[int] = field(default_factory=list)
     wall_sec: float = 0.0
     error_msgs: list[str] = field(default_factory=list)
+    #: P2.2: run-level latency statistics (populated when latency_out is set).
+    latency_summary: dict = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -350,6 +355,10 @@ def run_harness(
     if queue_maxsize is None:
         queue_maxsize = max(256, 8 * len(cfg.inputs))
 
+    # P2.2: per-utterance latency collection (§11.2/§6.4). Opt-in via
+    # --latency-out; the runtime records rows only when a collector is attached.
+    latency_col = LatencyCollector() if cfg.latency_out is not None else None
+
     runtime = DaemonRuntime(
         source=src,
         transcriber=stack.transcriber,
@@ -360,6 +369,7 @@ def run_harness(
         queue_maxsize=queue_maxsize,
         emit=emit,
         logger=log,
+        latency=latency_col,
     )
     ipc: IpcServer | None = None
     if cfg.socket_path is not None:
@@ -396,6 +406,14 @@ def run_harness(
     finally:
         result.wall_sec = time.monotonic() - t0
         runtime.stop()
+        if latency_col is not None:
+            # Dump after stop: wait() already drained the worker, but stop()
+            # guarantees no straggler row can land mid-dump.
+            result.latency_summary = latency_col.summary()
+            try:
+                latency_col.dump_jsonl(cfg.latency_out)
+            except OSError:
+                log.exception("latency JSONL dump failed")
         if ipc is not None:
             ipc.stop()
         if events_sink is not None:
@@ -421,11 +439,16 @@ def format_summary(res: HarnessResult, cfg: HarnessConfig) -> str:
             f"  latency    : min {lat[0]} / median {int(statistics.median(lat))} / "
             f"max {lat[-1]} ms (submit→final)"
         )
+    if res.latency_summary:
+        # P2.2: per-utterance breakdown + §6.4 target comparison.
+        lines.extend(format_summary_section(res.latency_summary, pacing=pace))
     outs = []
     if cfg.events_out is not None:
         outs.append(f"events → {cfg.events_out}")
     if cfg.transcript_out is not None:
         outs.append(f"transcripts → {cfg.transcript_out}")
+    if cfg.latency_out is not None:
+        outs.append(f"latency → {cfg.latency_out}")
     if cfg.socket_path is not None:
         outs.append(f"socket → {cfg.socket_path}")
     if outs:
@@ -485,6 +508,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="JSONL log of transcript.* frames only",
     )
     p.add_argument(
+        "--latency-out",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="per-utterance latency rows (JSONL) + §6.4 summary (P2.2)",
+    )
+    p.add_argument(
         "--socket",
         type=Path,
         default=None,
@@ -538,6 +568,7 @@ def main(argv: list[str] | None = None) -> int:
             seed=args.seed,
             events_out=args.events_out,
             transcript_out=args.transcript_out,
+            latency_out=args.latency_out,
             socket_path=args.socket,
             config_path=args.config,
             model=args.model,
