@@ -32,6 +32,10 @@ config/airport_coords.csv
 *.bin
 *.safetensors
 
+# Committed harness test assets (curated, license-clean — see
+# frontend/daemon/tests/assets/atc/README.md for provenance + pad recipe)
+!frontend/daemon/tests/assets/**/*.wav
+
 # --- Python / tooling ---
 .venv/
 .venv-cohere/
