@@ -368,12 +368,18 @@ class SerialNmeaFeed:
             tty.setraw(self._fd)
             attrs = termios.tcgetattr(self._fd)
             speed = getattr(termios, f"B{self.baud}", None)
-            if speed is None or not hasattr(termios, "cfsetispeed"):
+            if speed is None:
                 raise GpsError(
-                    f"baud {self.baud} not supported by termios on this platform"
+                    f"baud {self.baud} is not a termios speed constant on this platform"
                 )
-            termios.cfsetispeed(attrs, speed)
-            termios.cfsetospeed(attrs, speed)
+            if hasattr(termios, "cfsetispeed") and hasattr(termios, "cfsetospeed"):
+                termios.cfsetispeed(attrs, speed)  # Linux/glibc (the Pi)
+                termios.cfsetospeed(attrs, speed)
+            else:
+                # BSD/macOS: no cfset*speed helpers; the ispeed/ospeed slots
+                # (indices 4/5 of the 7-entry attrs list) take the speed value
+                # directly (B9600 == 9600 on Darwin).
+                attrs[4] = attrs[5] = speed
             termios.tcsetattr(self._fd, termios.TCSANOW, attrs)
         except GpsError:
             self.close()

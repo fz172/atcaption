@@ -27,6 +27,7 @@ from atcaption_daemon.gps import (
     parse_sentence,
     verify_checksum,
 )
+from test_ipc_server import wait_until
 
 # The canonical published NMEA example (checksum verified: *47).
 RECORDED_GGA = "$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47"
@@ -177,6 +178,28 @@ def test_serial_feed_missing_device_raises():
     feed = SerialNmeaFeed("/nonexistent/ttyGPS0", baud=9600)
     with pytest.raises(GpsError, match="cannot open"):
         feed.open()
+
+
+def test_serial_feed_over_a_real_pty():
+    """The whole serial mechanism (os.open + termios raw/baud + select + the
+    reader thread) on a real device node — openpty is stdlib on macOS and
+    Linux, so CI covers the production path, not just the simulated feeds."""
+    import os
+
+    master, slave = os.openpty()
+    dev = os.ttyname(slave)
+    fixes = []
+    src = GpsSource(device=dev, baud=9600, on_fix=fixes.append)
+    src.start()
+    try:
+        os.write(master, (gga_line(48.1173, 11.5167) + "\r\n").encode())
+        assert wait_until(lambda: len(fixes) >= 1, timeout=5.0), "no fix over the pty"
+        assert fixes[0].valid
+        assert fixes[0].lat == pytest.approx(48.1173, abs=1e-4)
+    finally:
+        src.close()
+        os.close(master)
+        os.close(slave)
 
 
 def test_file_feed_replays(tmp_path):
