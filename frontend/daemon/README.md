@@ -44,7 +44,8 @@ src/atcaption_daemon/
 tests/                 pytest suites (contract, shared, audio, gate, stt, hotwords,
                        pipeline, settings, runtime, IPC, diaglog, gps, alsa, harness,
                        latency) + committed test assets (tests/assets/atc/)
-reports/               latency-baseline-2026-12-12.{md,jsonl} — §6.4 dev baseline (P2.2)
+reports/               latency-baseline-2026-12-13.{md,jsonl} — §6.4 dev baseline (P2.2;
+                       the 12-12 baseline is superseded, kept for history)
 tools/
   demo_replay.py       manual smoke: WAV → AudioSource → EnergyGate segmentation
   demo_server.py       manual smoke: live supervisor + backend vs the real binary
@@ -83,6 +84,7 @@ audio seam (ALSA + file replay), energy gate, STT supervisor + server-mode
 backend, hotword stack + GPS-driven airport overlay, output pipeline, settings
 store, IPC server, pause/resume, diagnostic logging (§9), GPS (§8) — plus the
 test harness and the §6.4 latency baseline (`reports/latency-baseline-
-2026-12-12.md`: e2e p50 141 ms / p90 1.0 s on the dev machine, within the
-≤ 4 s target; Pi 5 hardware verification pending). **268 tests green.**
+2026-12-13.md`: 41 gate-capped utterances over the 266-clip corpus at 1×,
+e2e p50 305 ms / p90 0.38 s on the dev machine, within the ≤ 4 s target;
+Pi 5 hardware verification pending). **290 tests green.**
 Next: P2.3 regression suite.
