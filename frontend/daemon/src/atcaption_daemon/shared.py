@@ -1,11 +1,12 @@
 """Reuse of the pure-stdlib modules from the shared ``atcaption`` package.
 
-The daemon reuses three pieces of ``src/atcaption`` (§7 "Why this split"):
+The daemon reuses pieces of ``src/atcaption`` (§7 "Why this split"):
 
 * ``atcaption.normalize.post_normalize_transcript`` — ATC digit post-normalizer
 * ``atcaption.transcribers.degeneration.guard_transcript`` /
   ``truncate_repetition`` — repetition-loop truncation
 * ``atcaption.airports`` — airport index load / nearest-airport search
+* ``atcaption.wer`` — frozen WER scoring path (P2.3 regression suite)
 
 These modules are pure stdlib, but the ``atcaption`` *distribution* carries
 heavy ML dependencies (torch, transformers, ...) that must never be installed
@@ -42,6 +43,7 @@ _SHARED_MODULES: dict[str, str] = {
     "normalize": "atcaption/normalize.py",
     "degeneration": "atcaption/transcribers/degeneration.py",
     "airports": "atcaption/airports.py",
+    "wer": "atcaption/wer.py",
 }
 
 
@@ -127,3 +129,18 @@ def guard_transcript(
 def airports_module(src_dir: str | None = None) -> ModuleType:
     """The shared ``atcaption.airports`` module (index + nearest-airport search)."""
     return load("airports", src_dir)
+
+
+def score_wer(reference: str, hypothesis: str, src_dir: str | None = None) -> float:
+    """Frozen WER score (0.0 = exact match) from the shared ``atcaption.wer``.
+
+    P2.3 regression suite: the same scoring path the training-side benchmark
+    evaluator uses (Levenshtein over ATC-normalized tokens; corpus WER is
+    Σ word errors / Σ reference words — see :mod:`atcaption.wer`).
+    """
+    return load("wer", src_dir).score_wer(reference, hypothesis)
+
+
+def wer_module(src_dir: str | None = None) -> ModuleType:
+    """The shared ``atcaption.wer`` module (tokenizers + scorers)."""
+    return load("wer", src_dir)

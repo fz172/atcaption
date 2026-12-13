@@ -32,6 +32,26 @@ def test_airports_module_available():
         assert hasattr(mod, name), f"airports module missing {name}"
 
 
+def test_wer_module_available():
+    # P2.3: the frozen WER scoring path (training/benchmarks methodology)
+    mod = shared.wer_module()
+    for name in ("score_wer", "eval_normalize_words", "levenshtein", "extract_numbers", "extract_callsigns"):
+        assert hasattr(mod, name), f"wer module missing {name}"
+
+
+def test_score_wer_via_shared():
+    # ATC harmonization makes format noise vanish: spoken == digits
+    assert shared.score_wer("climb two zero thousand", "climb 20000") == 0.0
+    assert shared.score_wer("runway two seven left", "runway 27 left") == 0.0
+    # one substitution out of three reference words
+    assert shared.score_wer("alpha bravo charlie", "alpha bravo delta") == pytest.approx(1 / 3)
+    # empty-reference conventions
+    assert shared.score_wer("", "") == 0.0
+    assert shared.score_wer("", "extra words") == 1.0
+    # NATO spelling aliases are harmonized on both sides
+    assert shared.score_wer("november niner juliett xray", "november nine juliet xray") == 0.0
+
+
 def test_load_unknown_module_raises():
     with pytest.raises(KeyError):
         shared.load("nonexistent_module")

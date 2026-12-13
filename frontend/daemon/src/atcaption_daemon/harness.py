@@ -17,6 +17,9 @@ Examples::
     # gate exercise: 0.6 s noise pads around the material
     atcaption-harness clip.wav --pad-sec 0.6 --pad-noise 0.005 --seed 7
 
+    # P2.3 deterministic regression suite (diff stored goldens, WER gate)
+    atcaption-harness regress [--manifest M.json] [--max-wer 0.07] [--update]
+
 Inputs (resolved in order, duplicates kept — a session may repeat a clip):
 
 * ``*.wav`` — 16 kHz mono preferred; other rates/formats-as-WAV are ingested
@@ -233,6 +236,9 @@ class HarnessResult:
     error_msgs: list[str] = field(default_factory=list)
     #: P2.2: run-level latency statistics (populated when latency_out is set).
     latency_summary: dict = field(default_factory=dict)
+    #: P2.3: text of every ``transcript.final`` frame, in emission order
+    #: (the regression suite diffs these against the stored goldens).
+    final_texts: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -332,6 +338,7 @@ def run_harness(
             result.frames += 1
             if ftype == "transcript.final":
                 result.finals += 1
+                result.final_texts.append(getattr(frame, "text", ""))
                 latency = getattr(frame, "latency_ms", None)
                 if latency is not None:
                     result.latency_ms.append(int(latency))
@@ -471,7 +478,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="atcaption-harness",
         description=(
             "Headless ATCaption test harness (§11.2): replay WAV material through the "
-            "real pipeline and emit §7.1 wire-format events."
+            "real pipeline and emit §7.1 wire-format events. Subcommand: 'regress' "
+            "runs the deterministic regression suite (P2.3)."
         ),
     )
     p.add_argument(
@@ -542,6 +550,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "regress":
+        # P2.3: the regression suite is a subcommand of the harness CLI.
+        from atcaption_daemon.regress import regress_main
+
+        return regress_main(argv[1:])
     args = build_parser().parse_args(argv)
     if args.version:
         from atcaption_daemon import __version__

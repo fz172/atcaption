@@ -36,6 +36,27 @@ no drops at fast pace. `expected_text` baselines were regenerated through the
 full harness path (hotword base layer + §6.5 normalization): WER ≤ 0.07 vs
 ground truth (8/10 exactly 0.00).
 
+## Running the regression suite (P2.3)
+
+```
+cd frontend/daemon
+uv run atcaption-harness regress              # this manifest is the default
+uv run atcaption-harness regress --update     # re-baseline goldens after a clean run
+```
+
+The suite replays every asset through the real pipeline, diffs each final
+against its stored `expected_text` (token-exact, order-free), and gates WER
+vs ground truth at `--max-wer` (default 0.07) using the frozen shared scorer
+(`src/atcaption/wer.py` — the training/benchmarks methodology). Exit 0 on a
+clean tree, 1 on any regression, 2 on bad config. `--update` rewrites
+`expected_text`/`wer_vs_truth` from the current run — only after a
+structurally clean run (no errors/drops, one final per asset) and never for
+a decode over the WER bound.
+
+`wer_vs_truth` was rescored 2026-12-13 through `regress --update` after the
+normalize-teens fix (`d7b183a`): 16_Cessna 0.067 → 0.033, 05b 0.053 → 0.0526.
+The `expected_text` goldens themselves are unchanged (10/10 reproduced).
+
 ## Fields in `manifest.json`
 
 - `transcription` — ground truth (dataset `metadata.csv`).
@@ -43,6 +64,8 @@ ground truth (8/10 exactly 0.00).
   produced by `atcaption-harness --pacing fast` with the real stack (default
   hotword base layer + §6.5 normalization); this is the P2.3 regression golden
   (diff against it to catch changes).
+- `wer_vs_truth` — WER of `expected_text` vs `transcription` under the frozen
+  shared scorer (rescored 2026-12-13; see above).
 - `duration_total_s` / `duration_gated_s` — file length vs gated utterance.
 - `note` — which ATC dimension the clip exercises (clearance, taxi, hold
   short, squawk, NATO alphabet, in-cockpit conversation, …).

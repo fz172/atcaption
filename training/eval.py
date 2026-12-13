@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import csv
 import json
-import re
 import shutil
 from collections.abc import Sequence
-from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -16,185 +14,31 @@ from tqdm import tqdm
 
 from training.audit import resolve_staging_dir
 from atcaption.metadata import DRAFT_FIELDNAMES, get_prompt_for_airport
-from atcaption.normalize import normalize_atc, normalize_transcript, post_normalize_transcript
+from atcaption.normalize import normalize_transcript, post_normalize_transcript
 from training.transcribers import create_teacher_transcriber as create_transcriber
 
-# Whether the shared scoring path applies ATC-domain harmonization
-# (normalize_atc: spoken-number conversion + known mishearing fixes) to both
-# reference and hypothesis. Default ON: the current scorer methodology, under
-# which benchmarks/*/baselines/normalized/ reports were produced. The frozen
-# pre-normalization baselines in benchmarks/*/baselines/ were scored with it
-# OFF; scripts/rescore_pred.py reproduces either methodology over a pred CSV.
-_ATC_NORMALIZATION = True
-
-
-def set_atc_normalization(enabled: bool) -> None:
-    """Globally enable/disable ATC-domain harmonization in the scoring path."""
-    global _ATC_NORMALIZATION
-    _ATC_NORMALIZATION = bool(enabled)
-
-
-@contextmanager
-def atc_normalization(enabled: bool):
-    """Context-managed :func:`set_atc_normalization` (restores the previous state)."""
-    previous = _ATC_NORMALIZATION
-    set_atc_normalization(enabled)
-    try:
-        yield
-    finally:
-        set_atc_normalization(previous)
-
-_DIGIT_COMMA_RE = re.compile(r"(?<=\d),(?=\d)")
-_DIGIT_HYPHEN_RE = re.compile(r"(?<=\d)-(?=\d)")
-_DIGIT_LETTER_JOIN_RE = re.compile(r"(?<=\d)(?=[a-z])|(?<=[a-z])(?=\d)")
-_NUMBER_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?")
-
-_WORD_ALIASES = {
-    "juliett": "juliet",
-    "alfa": "alpha",
-    "niner": "nine",
-    "xray": "xray",
-    "x-ray": "xray",
-    "run-up": "runup",
-    "san martín": "san martin",
-    "martín": "martin",
-}
-
-_SPOKEN_DIGITS = {
-    "zero": "0",
-    "oh": "0",
-    "one": "1",
-    "two": "2",
-    "three": "3",
-    "four": "4",
-    "five": "5",
-    "six": "6",
-    "seven": "7",
-    "eight": "8",
-    "nine": "9",
-}
-
-_NATO_PHONETICS = {
-    "alpha",
-    "bravo",
-    "charlie",
-    "delta",
-    "echo",
-    "foxtrot",
-    "golf",
-    "hotel",
-    "india",
-    "juliet",
-    "kilo",
-    "lima",
-    "mike",
-    "november",
-    "oscar",
-    "papa",
-    "quebec",
-    "romeo",
-    "sierra",
-    "tango",
-    "uniform",
-    "victor",
-    "whiskey",
-    "xray",
-    "yankee",
-    "zulu",
-}
-
-_CALLSIGN_DIGIT_STOP_WORDS = {"weather", "observation", "time"}
-
-
-def _levenshtein(seq_a: list[str], seq_b: list[str]) -> int:
-    if not seq_a:
-        return len(seq_b)
-    if not seq_b:
-        return len(seq_a)
-    dp = list(range(len(seq_b) + 1))
-    for item_a in seq_a:
-        prev = dp[0]
-        dp[0] += 1
-        for j, item_b in enumerate(seq_b, start=1):
-            cur = dp[j]
-            if item_a == item_b:
-                dp[j] = prev
-            else:
-                dp[j] = 1 + min(prev, dp[j], dp[j - 1])
-            prev = cur
-    return dp[-1]
-
-
-def _normalize_text_common(text: str) -> str:
-    s = normalize_transcript(text).lower()
-    for src, dst in _WORD_ALIASES.items():
-        s = s.replace(src, dst)
-    s = _DIGIT_COMMA_RE.sub("", s)
-    s = _DIGIT_HYPHEN_RE.sub("", s)
-    # ATC domain harmonization (spoken numbers -> digits, known mishearings).
-    # Applied inside the shared scorer path, so reference and hypothesis both
-    # get it: format differences vanish, genuine recognition errors remain.
-    if _ATC_NORMALIZATION:
-        s = normalize_atc(s)
-    return s
-
-
-def eval_normalize_words(text: str) -> list[str]:
-    """Tokenize text into normalized alphanumeric words for WER scoring."""
-    s = _normalize_text_common(text)
-    s = _DIGIT_LETTER_JOIN_RE.sub(" ", s)
-    return re.findall(r"[a-z0-9]+", s)
-
-
-def extract_numbers(text: str) -> list[str]:
-    """Extract numeric tokens (including decimals like 30.18 or 2.7)."""
-    s = _normalize_text_common(text)
-    return _NUMBER_TOKEN_RE.findall(s)
-
-
-def _collapse_spoken_digits(words: list[str]) -> list[str]:
-    """Collapse contiguous spoken digits (e.g. 'zero zero zulu' -> ['00', 'zulu'])."""
-    out: list[str] = []
-    i = 0
-    while i < len(words):
-        if words[i] in _SPOKEN_DIGITS:
-            buf = [_SPOKEN_DIGITS[words[i]]]
-            j = i + 1
-            while j < len(words) and words[j] in _SPOKEN_DIGITS:
-                buf.append(_SPOKEN_DIGITS[words[j]])
-                j += 1
-            # Only collapse when followed by a NATO phonetic word (likely a callsign)
-            if j < len(words) and words[j] in _NATO_PHONETICS:
-                out.append("".join(buf))
-                i = j
-                continue
-        out.append(words[i])
-        i += 1
-    return out
-
-
-def extract_callsigns(text: str) -> list[str]:
-    """Extract US GA callsign spans (digits + 1-3 NATO phonetic words)."""
-    words = _collapse_spoken_digits(eval_normalize_words(text))
-    callsigns: list[str] = []
-    i = 0
-    while i < len(words):
-        tok = words[i]
-        if tok.isdigit() and 1 <= len(tok) <= 4 and i + 1 < len(words) and words[i + 1] in _NATO_PHONETICS:
-            j = i + 1
-            while j < len(words) and words[j] in _NATO_PHONETICS and (j - i) <= 3:
-                j += 1
-            phonetics = words[i + 1 : j]
-            next_word = words[j] if j < len(words) else ""
-            # Skip UTC timestamps like "1807 zulu weather"
-            if len(tok) == 4 and phonetics == ["zulu"] and next_word in _CALLSIGN_DIGIT_STOP_WORDS:
-                i = j
-                continue
-            callsigns.append(" ".join([tok, *phonetics]))
-            i = j
-            continue
-        i += 1
-    return callsigns
+# WER scoring path — single source of truth lives in the shared ``atcaption``
+# package (``src/atcaption/wer.py``, pure stdlib) so the Pi daemon's P2.3
+# regression suite scores with exactly the same methodology (§12.4/B10: the
+# daemon reaches it via atcaption_daemon.shared without the heavy root deps).
+# Re-exported here under the historical names for training-side callers.
+from atcaption.wer import (  # noqa: F401 — re-export surface
+    _CALLSIGN_DIGIT_STOP_WORDS as _CALLSIGN_DIGIT_STOP_WORDS,
+    _DIGIT_COMMA_RE as _DIGIT_COMMA_RE,
+    _DIGIT_HYPHEN_RE as _DIGIT_HYPHEN_RE,
+    _DIGIT_LETTER_JOIN_RE as _DIGIT_LETTER_JOIN_RE,
+    _NATO_PHONETICS as _NATO_PHONETICS,
+    _NUMBER_TOKEN_RE as _NUMBER_TOKEN_RE,
+    _SPOKEN_DIGITS as _SPOKEN_DIGITS,
+    _WORD_ALIASES as _WORD_ALIASES,
+    atc_normalization,
+    eval_normalize_words,
+    extract_callsigns,
+    extract_numbers,
+    set_atc_normalization,
+)
+from atcaption.wer import collapse_spoken_digits as _collapse_spoken_digits
+from atcaption.wer import levenshtein as _levenshtein
 
 
 @dataclass(frozen=True)

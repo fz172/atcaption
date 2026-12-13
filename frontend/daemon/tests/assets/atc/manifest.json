@@ -1,7 +1,7 @@
 {
   "description": "Curated ATC audio test assets for atcaption-harness (REQUIREMENTS §11.2) — input for harness e2e runs, the P2.3 regression suite, and the §6.4 dev-machine baseline.",
   "dataset": "atc_lora_dataset_v7, test split (266 clips; LDC-free per its README — safe to redistribute)",
-  "selection": "10 of 202 single-utterance gatable clips (2.0–9.0 s scan pool), scored through the real EnergyGate + crispasr model: 8/10 WER 0.00, 2/10 ≤ 0.05 vs ground truth; one clip per recording source plus a hold-short extra; durations 2.1–6.5 s.",
+  "selection": "10 of 202 single-utterance gatable clips (2.0–9.0 s scan pool), scored through the real EnergyGate + crispasr model: 8/10 WER 0.00, worst 0.053 vs ground truth; one clip per recording source plus a hold-short extra; durations 2.1–6.5 s.",
   "format": {
     "container": "WAV",
     "encoding": "s16le",
@@ -20,11 +20,13 @@
   "validation": {
     "date": "2026-12-11",
     "stack": "crispasr 0.8.58 + model-q8_0.gguf (beam_size=1), EnergyGate defaults (squelch 0.02, min_speech 400 ms, hangover 400 ms, pre-roll 150 ms)",
-    "result": "10/10: one utterance per clip, natural hangover close in-file, no drops at fast pace; harness-path baselines (expected_text) WER ≤ 0.07 vs ground truth (raw-model pre-hotword baselines were ≤ 0.05 — hotword boosting and normalization shift some decodes)"
+    "result": "10/10: one utterance per clip, natural hangover close in-file, no drops at fast pace; harness-path baselines (expected_text) WER ≤ 0.07 vs ground truth (raw-model pre-hotword baselines were ≤ 0.05 — hotword boosting and normalization shift some decodes)",
+    "wer_note": "2026-12-13: wer_vs_truth rescored with the shared frozen scorer (P2.3) — 16_Cessna 0.067 → 0.033, 05b 0.053 → 0.0526 (normalize-teens fix, d7b183a); expected_text goldens unchanged (10/10 reproduced by 'atcaption-harness regress')."
   },
   "fields": {
     "transcription": "ground truth from the dataset's metadata.csv",
-    "expected_text": "deterministic pipeline baseline ON the padded asset, produced by atcaption-harness --pacing fast with the real stack (default hotword base layer, boost 2.0) and §6.5 normalization (lowercase, digit-normalized) — this exact wire text is the P2.3 regression golden"
+    "expected_text": "deterministic pipeline baseline ON the padded asset, produced by atcaption-harness --pacing fast with the real stack (default hotword base layer, boost 2.0) and §6.5 normalization (lowercase, digit-normalized) — this exact wire text is the P2.3 regression golden",
+    "wer_vs_truth": "WER of expected_text vs the ground-truth transcription under the frozen shared scorer (src/atcaption/wer.py — the training/benchmarks methodology; ATC-harmonized tokens + Levenshtein); rescored 2026-12-13 after the normalize-teens fix (d7b183a) via 'atcaption-harness regress --update'"
   },
   "assets": [
     {
@@ -46,7 +48,7 @@
       "duration_gated_s": 5.4,
       "transcription": "November 23 Mike Zulu, Champaign tower runway 22 clear to land. 22 clear to land thanks 23 Mike Zulu.",
       "expected_text": "november 23, mike zulu, champagne tower, runway 22 clear to land. 22 clear to land, thanks 23, mike zulu.",
-      "wer_vs_truth": 0.053,
+      "wer_vs_truth": 0.0526,
       "gate_close": "hangover",
       "note": "tower handoff + landing clearance; model outputs homophone 'Champagne' (truth 'Champaign') — the 0.05 WER",
       "is_ownship": false
@@ -130,7 +132,7 @@
       "duration_gated_s": 6.6,
       "transcription": "We just had an individual wave at us. Is there anything wrong with our number two engine? Do you see smoke or oil or is there an airplane behind us?",
       "expected_text": "we just had an individual wave at us. is there anything wrong with our number 2 engine? you see smoke or oil or is there an airplane behind us?",
-      "wer_vs_truth": 0.067,
+      "wer_vs_truth": 0.0333,
       "gate_close": "hangover",
       "note": "in-cockpit conversation — non-radio robustness case (longest clip, 6.5 s)",
       "is_ownship": false
