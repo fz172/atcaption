@@ -132,7 +132,7 @@ class _Pending:
     utc_start: str = ""
     audio_file: str | None = None
     wall_open: float | None = None
-    t_start: float = 0.0
+    t_start: float | None = None
 
 
 class TranscriberBackend(Protocol):
@@ -395,6 +395,12 @@ class DaemonRuntime:
         for t in (self._capture_thread, self._worker_thread):
             if t is not None and t.is_alive() and t is not threading.current_thread():
                 t.join(timeout=grace_sec)
+        close_transcriber = getattr(self._transcriber, "close", None)
+        if callable(close_transcriber):
+            try:
+                close_transcriber()
+            except Exception:  # noqa: BLE001 — shutdown must proceed
+                self._log.exception("transcriber.close raised")
         self._record_runtime_event("info", "daemon stopped", event="daemon_stopped")
         self._stop_recorder()
         self._log.info("runtime stopped")
@@ -629,7 +635,7 @@ class DaemonRuntime:
                     self._submit(seg, self._utter_wall_open)
                     self._utter_wall_open = None
                 if not was_open and self._gate.state == "open":
-                    self._utter_wall_open = time.time()
+                    self._utter_wall_open = time.monotonic()
             # End of stream (or stop): flush a still-open utterance.
             self._flush_gate()
         except Exception:  # noqa: BLE001 — never let the thread die silently
@@ -662,7 +668,7 @@ class DaemonRuntime:
                 self._log.exception("segment recording failed")
         item = _Pending(
             seg=seg,
-            t_submit=time.time(),
+            t_submit=time.monotonic(),
             utc_start=utc_start,
             audio_file=audio_file,
             wall_open=wall_open,
@@ -702,7 +708,7 @@ class DaemonRuntime:
                 if item is _STOP:
                     break
                 self._worker_busy = True
-                item.t_start = time.time()  # P2.2: queue dwell = t_start − t_submit
+                item.t_start = time.monotonic()  # P2.2: queue dwell = t_start − t_submit
                 self._process_segment(item)
             finally:
                 self._worker_busy = False
@@ -776,7 +782,9 @@ class DaemonRuntime:
         if duration is None:
             duration = seg.duration_sec
         proc = process_final(result.text, duration_sec=duration)
-        latency_ms = max(0, int((time.time() - p.t_submit) * 1000))
+        t_final = time.monotonic()
+        e2e_ms_exact = max(0.0, (t_final - p.t_submit) * 1000.0)
+        latency_ms = int(e2e_ms_exact)
         callsign = self._settings.callsign
         is_ownship = matches_ownship(proc.text, callsign) if callsign else False
         final = TranscriptFinal(
@@ -827,13 +835,23 @@ class DaemonRuntime:
                         id=final.id,
                         utc_start=final.utc_start,
                         audio_sec=float(duration),
-                        gate_ms=(p.t_submit - p.wall_open) * 1000 if p.wall_open is not None else None,
-                        queue_ms=(p.t_start - p.t_submit) * 1000 if p.t_start else None,
+                        gate_ms=(
+                            max(0.0, (p.t_submit - p.wall_open) * 1000.0)
+                            if p.wall_open is not None
+                            else None
+                        ),
+                        queue_ms=(
+                            max(0.0, (p.t_start - p.t_submit) * 1000.0)
+                            if p.t_start is not None
+                            else None
+                        ),
                         inference_ms=inference_ms,
-                        e2e_ms=float(latency_ms),
-                        open_to_final_ms=(time.time() - p.wall_open) * 1000
-                        if p.wall_open is not None
-                        else None,
+                        e2e_ms=e2e_ms_exact,
+                        open_to_final_ms=(
+                            max(0.0, (t_final - p.wall_open) * 1000.0)
+                            if p.wall_open is not None
+                            else None
+                        ),
                         decode_x_rt=(duration * 1000 / inference_ms) if inference_ms else None,
                     )
                 )

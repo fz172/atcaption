@@ -55,6 +55,8 @@ class DaemonConfig:
     dry_run: bool
     gps_device: str | None = None  # CLI override of settings.gps_device
     logs_dir: Path | None = None  # CLI override of settings.logs_dir (§9)
+    stay_alive: bool = False  # keep IPC open after file: source reaches EOF
+    loop: bool = False  # repeat file: replay continuously until stopped
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -98,6 +100,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="source dir of the shared atcaption package (fallback loader, B10)",
     )
     p.add_argument("--log-level", default="info", choices=("debug", "info", "warning", "error"))
+    p.add_argument(
+        "--stay-alive",
+        action="store_true",
+        help="keep the daemon and IPC socket open after a file: source reaches EOF",
+    )
+    p.add_argument(
+        "--loop",
+        action="store_true",
+        help="loop file: replay continuously until stopped (implies --stay-alive behavior)",
+    )
     p.add_argument("--dry-run", action="store_true", help="report the startup plan and exit")
     p.add_argument("--version", action="store_true", help="print version and exit")
     return p
@@ -124,6 +136,8 @@ def resolve_config(args: argparse.Namespace) -> DaemonConfig:
         dry_run=args.dry_run,
         gps_device=args.gps_device,
         logs_dir=args.logs_dir,
+        stay_alive=args.stay_alive,
+        loop=args.loop,
     )
 
 
@@ -182,7 +196,7 @@ def run_daemon(cfg: DaemonConfig) -> int:
         device = explicit or settings.audio_device or DEFAULT_DEVICE
         source = AlsaLiveSource(device)
     else:
-        source = FileReplaySource([Path(cfg.source[5:])], pacing=cfg.pacing or None)
+        source = FileReplaySource([Path(cfg.source[5:])], pacing=cfg.pacing or None, loop=cfg.loop)
 
     # -- STT: supervised server + backend (shared wiring, launch.py) ------------------
     stack = build_stt_stack(model=cfg.model_path, crispasr_bin=cfg.crispasr_bin, logger=_LOG)
@@ -223,7 +237,7 @@ def run_daemon(cfg: DaemonConfig) -> int:
             f"({runtime.rx}; source: {source.describe()})",
             flush=True,
         )
-        runtime.wait(stop_event, exit_on_source_end=True)
+        runtime.wait(stop_event, exit_on_source_end=not (cfg.stay_alive or cfg.loop))
     except KeyboardInterrupt:
         pass
     except Exception as exc:  # noqa: BLE001 — report, don't traceback-spam on the Pi

@@ -110,7 +110,7 @@ quality gate via the frozen shared scorer — green on a clean tree, red on
 injected changes; `--update` re-baselines goldens), and the environment
 self-check (`atcaption doctor`: 9 checks, exit 0 on macOS; every fail path
 proven by synthetic broken environments), the full-stack dev launcher
-(repo-root `../dev.sh`), and the post-install smoke fixture
+(repo-root `../../dev.sh`), and the post-install smoke fixture
 (`../fixtures/atc_smoke.wav`, byte-exact golden via the daemon path).
 **366 tests green.**
 Next: P3 Flutter UI.

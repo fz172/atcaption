@@ -20,8 +20,10 @@ from __future__ import annotations
 import json
 import os
 import platform
+import shutil
 import socket
 import stat
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -97,7 +99,18 @@ def write_manifest(
     return _write(path, (json.dumps(doc, indent=2) + "\n").encode())
 
 
-def healthy_env(tmp_path: Path) -> DoctorConfig:
+def _short_tmp_dir(request: pytest.FixtureRequest) -> Path:
+    d = Path(tempfile.mkdtemp(prefix="atc-doc-", dir="/tmp"))
+    request.addfinalizer(lambda: shutil.rmtree(d, ignore_errors=True))
+    return d
+
+
+@pytest.fixture
+def short_tmp(request: pytest.FixtureRequest) -> Path:
+    return _short_tmp_dir(request)
+
+
+def healthy_env(tmp_path: Path, short_dir: Path | None = None) -> DoctorConfig:
     """A fully synthetic, fully healthy environment (no real model needed)."""
     root = tmp_path / "env"
     root.mkdir()
@@ -123,12 +136,15 @@ def healthy_env(tmp_path: Path) -> DoctorConfig:
         model_sha=hashlib.sha256(model.read_bytes()).hexdigest(),
         crispasr_sha=hashlib.sha256(binary.read_bytes()).hexdigest(),
     )
-    sock_dir = tempfile.mkdtemp(prefix="atc-doc-", dir="/tmp")  # AF_UNIX length limit
+    if short_dir is None:
+        sock_dir = Path(tempfile.mkdtemp(prefix="atc-doc-", dir="/tmp"))  # AF_UNIX length limit
+    else:
+        sock_dir = short_dir
     return DoctorConfig(
         model=model,
         crispasr_bin=binary,
         settings_path=settings_path,
-        socket_path=Path(sock_dir) / "daemon.sock",
+        socket_path=sock_dir / "daemon.sock",
         config_dir=config_dir,
         version_path=manifest,
     )
@@ -368,10 +384,9 @@ def test_socket_nul_byte_fails(tmp_path):
     assert r.status == "fail" and "NUL" in r.detail and r.fix
 
 
-def test_socket_unwritable_parent_fails():
+def test_socket_unwritable_parent_fails(short_tmp):
     # short /tmp dir: pytest tmp_path can exceed the 100-char AF_UNIX cap
-    d = Path(tempfile.mkdtemp(prefix="atc-doc-ro", dir="/tmp"))
-    sub = d / "ro"
+    sub = short_tmp / "ro"
     sub.mkdir()
     sub.chmod(0o555)
     try:
@@ -381,15 +396,13 @@ def test_socket_unwritable_parent_fails():
         sub.chmod(0o755)
 
 
-def test_socket_ok():
-    d = Path(tempfile.mkdtemp(prefix="atc-doc-ok", dir="/tmp"))
-    r = check_socket(DoctorConfig(socket_path=d / "daemon.sock"))
+def test_socket_ok(short_tmp):
+    r = check_socket(DoctorConfig(socket_path=short_tmp / "daemon.sock"))
     assert r.status == "ok" and "parent writable" in r.detail
 
 
-def test_socket_stale_warns():
-    d = Path(tempfile.mkdtemp(prefix="atc-doc-", dir="/tmp"))
-    p = d / "daemon.sock"
+def test_socket_stale_warns(short_tmp):
+    p = short_tmp / "daemon.sock"
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.bind(str(p))
     s.close()  # file remains, nothing listening → stale
@@ -398,9 +411,8 @@ def test_socket_stale_warns():
     p.unlink(missing_ok=True)
 
 
-def test_socket_live_warns():
-    d = Path(tempfile.mkdtemp(prefix="atc-doc-", dir="/tmp"))
-    p = d / "daemon.sock"
+def test_socket_live_warns(short_tmp):
+    p = short_tmp / "daemon.sock"
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.bind(str(p))
     s.listen(1)
@@ -480,8 +492,8 @@ def test_version_discovery_explicit_and_env(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_healthy_synthetic_env_passes(tmp_path):
-    cfg = healthy_env(tmp_path)
+def test_healthy_synthetic_env_passes(tmp_path, short_tmp):
+    cfg = healthy_env(tmp_path, short_dir=short_tmp)
     report = run_doctor(cfg)
     by = results_by_name(report)
     for name in ("python", "model", "crispasr", "hotwords", "airports", "settings", "socket", "version"):
@@ -494,12 +506,12 @@ def test_healthy_synthetic_env_passes(tmp_path):
     assert report.exit_code == (1 if by["alsa"].failed else 0)
 
 
-def test_broken_env_exit_1(tmp_path):
+def test_broken_env_exit_1(tmp_path, short_tmp):
     cfg = DoctorConfig(
         model=tmp_path / "nope.gguf",
         crispasr_bin=tmp_path / "nope-bin",
         settings_path=tmp_path / "settings.json",
-        socket_path=Path(tempfile.mkdtemp(prefix="atc-doc-", dir="/tmp")) / "daemon.sock",
+        socket_path=short_tmp / "daemon.sock",
         config_dir=tmp_path / "no-config",
         version_path=tmp_path / "no-VERSION",
         quick=True,
@@ -520,7 +532,7 @@ def test_doctor_never_crashes_on_hostile_config(tmp_path):
     assert by["socket"].status == "fail"
 
 
-def test_doctor_main_exit_codes(tmp_path, capsys):
+def test_doctor_main_exit_codes(tmp_path, short_tmp, capsys):
     cfg_args_broken = [
         "--model", str(tmp_path / "nope.gguf"),
         "--crispasr-bin", str(tmp_path / "nope-bin"),
@@ -531,7 +543,7 @@ def test_doctor_main_exit_codes(tmp_path, capsys):
     assert doctor_main(cfg_args_broken) == 1
     assert "FAIL" in capsys.readouterr().out
 
-    cfg = healthy_env(tmp_path)
+    cfg = healthy_env(tmp_path, short_dir=short_tmp)
     rc = doctor_main(
         [
             "--model", str(cfg.model),
@@ -580,3 +592,110 @@ def test_settings_version_constant_used():
     # sanity: the test helper's save() produces a file the store reloads clean
     # (guards against SETTINGS_VERSION drift in test_settings_ok)
     assert isinstance(SETTINGS_VERSION, int)
+
+
+def test_find_version_manifest_explicit_does_not_fallback(tmp_path, monkeypatch):
+    envp = write_manifest(tmp_path / "V_ENV")
+    monkeypatch.setenv("ATCAPTION_VERSION", str(envp))
+    assert _find_version_manifest(DoctorConfig(version_path=tmp_path / "missing")) is None
+
+
+def test_version_corrupt_and_malformed_manifest_do_not_crash(tmp_path):
+    corrupt = tmp_path / "VERSION"
+    corrupt.write_text("{not json", encoding="utf-8")
+    r_ver = check_version(DoctorConfig(version_path=corrupt), corrupt, {})
+    assert r_ver.status == "warn" and "unreadable/corrupt" in r_ver.detail
+
+    # Non-dict sections in VERSION JSON must not crash check_model/check_crispasr/check_version
+    m_file = fake_model(tmp_path / "m.gguf")
+    b_file = fake_crispasr(tmp_path / "crispasr")
+    bad_manifest = {"model": "oops", "crispasr": 123, "git": ["nope"]}
+    assert check_model(DoctorConfig(model=m_file), bad_manifest).status == "ok"
+    assert check_crispasr(DoctorConfig(crispasr_bin=b_file), bad_manifest).status == "ok"
+    assert check_version(DoctorConfig(model=m_file, version_path=corrupt), corrupt, bad_manifest).status == "ok"
+
+
+def test_crispasr_quick_rejects_garbage_allows_script(tmp_path):
+    garbage = _write(tmp_path / "bad_bin", b"not a real binary format" * 2)
+    garbage.chmod(0o755)
+    r_bad = check_crispasr(DoctorConfig(crispasr_bin=garbage, quick=True), {})
+    assert r_bad.status == "fail" and "unrecognized binary format" in r_bad.detail
+
+    script = fake_crispasr(tmp_path / "crispasr")
+    r_ok = check_crispasr(DoctorConfig(crispasr_bin=script, quick=True), {})
+    assert r_ok.status == "ok" and "script" in r_ok.detail
+
+
+def test_settings_and_socket_path_edge_cases(tmp_path, short_tmp):
+    from atcaption_daemon.doctor import _parent_writable
+
+    plain_file = _write(tmp_path / "exec_file", b"x")
+    plain_file.chmod(0o755)
+    assert _parent_writable(plain_file) is False
+
+    settings_dir = tmp_path / "sdir"
+    settings_dir.mkdir()
+    r_s = check_settings(DoctorConfig(settings_path=settings_dir))
+    assert r_s.status == "fail" and "directory" in r_s.detail
+
+    sock_dir = short_tmp / "dirsock"
+    sock_dir.mkdir()
+    r_sd = check_socket(DoctorConfig(socket_path=sock_dir))
+    assert r_sd.status == "fail" and "directory" in r_sd.detail
+
+    broken_link = short_tmp / "dangling.sock"
+    broken_link.symlink_to(short_tmp / "nowhere")
+    r_bl = check_socket(DoctorConfig(socket_path=broken_link))
+    assert r_bl.status == "warn" and "broken symlink" in r_bl.detail
+
+
+def test_alsa_device_validation_cases(tmp_path, monkeypatch):
+    arecord_out = (
+        "card 0: Video [Integrated Camera], device 0: USB Camera [USB Camera]\n"
+        "card 2: Codecs [USB Audio], device 0: USB Audio [USB Audio]\n"
+    )
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr("atcaption_daemon.doctor.shutil.which", lambda name: "/usr/bin/arecord")
+
+    def fake_run(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 0, stdout=arecord_out, stderr="")
+
+    monkeypatch.setattr("atcaption_daemon.doctor.subprocess.run", fake_run)
+
+    for dev, expect_status in [
+        ("default", "ok"),
+        ("sysdefault:CARD=Codecs", "ok"),
+        ("hw:2,0", "ok"),
+        ("hw:2,9", "warn"),
+        ("plughw:CARD=Codecs,DEV=0", "ok"),
+        ("plughw:CARD=Nope,DEV=0", "warn"),
+    ]:
+        sp = tmp_path / f"settings_{dev.replace(':', '_').replace(',', '_')}.json"
+        SettingsStore(sp).save(Settings(audio_device=dev))
+        r = check_alsa(DoctorConfig(settings_path=sp))
+        assert r.status == expect_status, f"{dev}: {r}"
+
+    def fail_run(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="arecord: device error\n")
+
+    monkeypatch.setattr("atcaption_daemon.doctor.subprocess.run", fail_run)
+    r_fail = check_alsa(DoctorConfig())
+    assert r_fail.status == "fail" and "exited 1" in r_fail.detail
+
+
+def test_doctor_main_json_output(tmp_path, short_tmp, capsys):
+    cfg = healthy_env(tmp_path, short_dir=short_tmp)
+    rc = doctor_main([
+        "--model", str(cfg.model),
+        "--crispasr-bin", str(cfg.crispasr_bin),
+        "--config", str(cfg.settings_path),
+        "--socket", str(cfg.socket_path),
+        "--config-dir", str(cfg.config_dir),
+        "--version-file", str(cfg.version_path),
+        "--json",
+    ])
+    if IS_MAC:
+        assert rc == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["exit_code"] == rc
+    assert len(doc["checks"]) == 9

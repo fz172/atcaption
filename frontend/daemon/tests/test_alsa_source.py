@@ -313,3 +313,47 @@ def test_odd_byte_pipe_chunks_do_not_misalign_clipping():
     assert out == [frame, frame]
     assert src.clip_count == 0
     assert src.last_peak == 1000
+
+
+def test_restart_clears_leftover_odd_bytes(monkeypatch):
+    src = AlsaLiveSource("default", max_restarts=1, restart_delay_sec=0.0)
+    frame = struct.pack("<h", 500) * (FRAME_BYTES // 2)
+
+    class FakeStdout:
+        def __init__(self, chunks):
+            self._chunks = list(chunks)
+
+        def read1(self, n):
+            return self._chunks.pop(0) if self._chunks else b""
+
+        def close(self):
+            pass
+
+    class FakeProc:
+        def __init__(self, chunks):
+            self.stdout = FakeStdout(chunks)
+            self.stderr = None
+            self.returncode = 1
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            self.returncode = -15
+
+        def kill(self):
+            self.returncode = -9
+
+        def wait(self, timeout=None):
+            return 1
+
+    # First child dies leaving 3 odd bytes; second child delivers clean frames.
+    procs = [FakeProc([b"\x01\x02\x03"]), FakeProc([frame])]
+    monkeypatch.setattr(src, "_spawn", lambda: procs.pop(0))
+    src._proc = procs.pop(0)
+    src._spawned_at = time.monotonic()
+
+    it = src.frames()
+    got = next(it)
+    assert got == frame
+    src.close()

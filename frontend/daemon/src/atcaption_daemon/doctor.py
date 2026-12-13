@@ -173,10 +173,11 @@ class DoctorConfig:
 
 
 def _find_version_manifest(cfg: DoctorConfig) -> Path | None:
-    """VERSION manifest: explicit → ``$ATCAPTION_VERSION`` → repo/cwd/dist."""
-    candidates: list[Path] = []
+    """VERSION manifest: explicit (exclusive when set) → ``$ATCAPTION_VERSION`` → repo/cwd/dist."""
     if cfg.version_path is not None:
-        candidates.append(Path(cfg.version_path))
+        p = Path(cfg.version_path)
+        return p if p.is_file() else None
+    candidates: list[Path] = []
     env = os.environ.get("ATCAPTION_VERSION")
     if env:
         candidates.append(Path(env))
@@ -189,6 +190,10 @@ def _find_version_manifest(cfg: DoctorConfig) -> Path | None:
         if p.is_file():
             return p
     return None
+
+
+def _as_dict(val: Any) -> dict[str, Any]:
+    return val if isinstance(val, dict) else {}
 
 
 def _load_version_manifest(path: Path | None) -> dict[str, Any]:
@@ -255,31 +260,33 @@ def check_model(cfg: DoctorConfig, manifest: dict[str, Any]) -> CheckResult:
     size_mb = path.stat().st_size / (1024 * 1024)
     if cfg.quick:
         return CheckResult("model", "ok", f"{path.name} — {size_mb:.1f} MiB, GGUF magic ok (checksum skipped: --quick)")
-    digest = _sha256(path)
-    expected = (manifest.get("model") or {}).get("sha256")
-    if expected:
-        if digest == expected:
-            return CheckResult("model", "ok", f"{path.name} — {size_mb:.1f} MiB, sha256 {digest[:16]}… matches VERSION manifest")
+    expected = _as_dict(manifest.get("model")).get("sha256")
+    if not expected:
         return CheckResult(
             "model",
-            "fail",
-            f"model sha256 {digest[:16]}… != VERSION manifest {str(expected)[:16]}… ({path})",
-            fix="artifact corrupted or mixed versions — re-stage the model",
+            "ok",
+            f"{path.name} — {size_mb:.1f} MiB, GGUF magic ok (no VERSION manifest — checksum skipped)",
         )
+    digest = _sha256(path)
+    if digest == expected:
+        return CheckResult("model", "ok", f"{path.name} — {size_mb:.1f} MiB, sha256 {digest[:16]}… matches VERSION manifest")
     return CheckResult(
         "model",
-        "ok",
-        f"{path.name} — {size_mb:.1f} MiB, sha256 {digest[:16]}… (no VERSION manifest — checksum unverified)",
+        "fail",
+        f"model sha256 {digest[:16]}… != VERSION manifest {str(expected)[:16]}… ({path})",
+        fix="artifact corrupted or mixed versions — re-stage the model",
     )
 
 
 def _binary_format(path: Path) -> str:
-    """Classify a binary by magic bytes: ``elf`` / ``macho`` / ``fat`` / ``other``."""
+    """Classify a binary by magic bytes: ``elf`` / ``macho`` / ``fat`` / ``script`` / ``other``."""
     try:
         with path.open("rb") as fh:
             head = fh.read(4)
     except OSError:
         return "other"
+    if head.startswith(b"#!"):
+        return "script"
     if head == _ELF_MAGIC:
         return "elf"
     if head in _MACHO_MAGICS:
@@ -302,6 +309,13 @@ def check_crispasr(cfg: DoctorConfig, manifest: dict[str, Any]) -> CheckResult:
     fmt = _binary_format(path)
     sysname = platform.system()
     if fmt == "other":
+        if cfg.quick:
+            return CheckResult(
+                "crispasr",
+                "fail",
+                f"crispasr has unrecognized binary format ({path})",
+                fix="re-stage the binary for this host",
+            )
         detail_fmt = "unrecognized binary format"
     elif sysname == "Darwin" and fmt == "elf":
         return CheckResult(
@@ -318,21 +332,21 @@ def check_crispasr(cfg: DoctorConfig, manifest: dict[str, Any]) -> CheckResult:
             fix="use the linux-arm64 binary",
         )
     else:
-        detail_fmt = {"elf": "ELF", "macho": "Mach-O", "fat": "fat binary"}[fmt]
-    # Checksum vs the VERSION manifest (cheap when present; the probe below
-    # already proves runnability, so --quick skips both).
+        detail_fmt = {"elf": "ELF", "macho": "Mach-O", "fat": "fat binary", "script": "script"}[fmt]
+    # Checksum vs the VERSION manifest (only hash when manifest provides expected).
     sha_note = ""
     if not cfg.quick:
-        expected = (manifest.get("crispasr") or {}).get("sha256")
-        digest = _sha256(path)
-        if expected and digest != expected:
-            return CheckResult(
-                "crispasr",
-                "fail",
-                f"crispasr sha256 {digest[:16]}… != VERSION manifest {str(expected)[:16]}… ({path})",
-                fix="artifact corrupted or mixed versions — re-stage the binary",
-            )
-        sha_note = f", sha256 {digest[:16]}…" if expected else ""
+        expected = _as_dict(manifest.get("crispasr")).get("sha256")
+        if expected:
+            digest = _sha256(path)
+            if digest != expected:
+                return CheckResult(
+                    "crispasr",
+                    "fail",
+                    f"crispasr sha256 {digest[:16]}… != VERSION manifest {str(expected)[:16]}… ({path})",
+                    fix="artifact corrupted or mixed versions — re-stage the binary",
+                )
+            sha_note = f", sha256 {digest[:16]}…"
     version_note = ""
     if not cfg.quick:
         try:
@@ -402,69 +416,98 @@ def check_airports(cfg: DoctorConfig) -> CheckResult:
             "airports",
             "fail",
             f"airport index unreadable ({path}): {exc}",
-            fix="check the CSV header/lat/lon columns — rebuild via scripts/build_airport_index.py",
+            fix="check the CSV header/lat/lon columns — rebuild via frontend/tools/build_airport_index.py",
         )
     if not records:
         return CheckResult(
             "airports",
             "fail",
             f"airport index has 0 records: {path}",
-            fix="rebuild via scripts/build_airport_index.py",
+            fix="rebuild via frontend/tools/build_airport_index.py",
         )
     return CheckResult("airports", "ok", f"{path.name} — {len(records):,} records, loads clean")
 
 
-def check_settings(cfg: DoctorConfig) -> CheckResult:
+def _check_settings_and_load(cfg: DoctorConfig) -> tuple[CheckResult, Any | None]:
     from atcaption_daemon.settings import SettingsStore
 
     path = Path(cfg.settings_path) if cfg.settings_path else default_settings_path()
+    if path.is_dir():
+        return (
+            CheckResult(
+                "settings",
+                "fail",
+                f"settings path is a directory: {path}",
+                fix="remove the directory or pass a settings file via --config",
+            ),
+            None,
+        )
     parent_ok = _parent_writable(path.parent)
     if not path.is_file():
         if not parent_ok:
-            return CheckResult(
-                "settings",
-                "fail",
-                f"settings not found: {path} — and the parent directory is not writable",
-                fix="create the settings directory (the daemon persists here)",
+            return (
+                CheckResult(
+                    "settings",
+                    "fail",
+                    f"settings not found: {path} — and the parent directory is not writable",
+                    fix="create the settings directory (the daemon persists here)",
+                ),
+                None,
             )
-        return CheckResult(
-            "settings",
-            "warn",
-            f"settings not found: {path} — first boot creates defaults",
+        return (
+            CheckResult(
+                "settings",
+                "warn",
+                f"settings not found: {path} — first boot creates defaults",
+            ),
+            None,
         )
     if not parent_ok:
-        return CheckResult(
-            "settings",
-            "fail",
-            f"settings directory is not writable: {path.parent}",
-            fix="the daemon cannot persist settings here",
+        return (
+            CheckResult(
+                "settings",
+                "fail",
+                f"settings directory is not writable: {path.parent}",
+                fix="the daemon cannot persist settings here",
+            ),
+            None,
         )
     store = SettingsStore(path)
     settings = store.load()
     if store.corrupt:
-        return CheckResult(
-            "settings",
-            "warn",
-            f"settings corrupt — defaults in effect: {store.last_load_error}",
-            fix=f"inspect/repair {path} (the daemon keeps running on defaults)",
+        return (
+            CheckResult(
+                "settings",
+                "warn",
+                f"settings corrupt — defaults in effect: {store.last_load_error}",
+                fix=f"inspect/repair {path} (the daemon keeps running on defaults)",
+            ),
+            settings,
         )
     ident = settings.location_ident or "none"
-    return CheckResult(
-        "settings",
-        "ok",
-        f"{path} — location {ident}, radius {settings.radius_nm:g} nm, squelch {settings.squelch:g}",
+    return (
+        CheckResult(
+            "settings",
+            "ok",
+            f"{path} — location {ident}, radius {settings.radius_nm:g} nm, squelch {settings.squelch:g}",
+        ),
+        settings,
     )
 
 
+def check_settings(cfg: DoctorConfig) -> CheckResult:
+    return _check_settings_and_load(cfg)[0]
+
+
 def _parent_writable(parent: Path) -> bool:
-    """True when ``parent`` exists+writable, or can be created (an ancestor is)."""
+    """True when ``parent`` is a writable directory, or its nearest existing ancestor is."""
     p = parent
     while not p.exists():
         parent_of_p = p.parent
         if parent_of_p == p:
             return False
         p = parent_of_p
-    return os.access(p, os.W_OK | os.X_OK)
+    return p.is_dir() and os.access(p, os.W_OK | os.X_OK)
 
 
 def check_socket(cfg: DoctorConfig) -> CheckResult:
@@ -477,11 +520,12 @@ def check_socket(cfg: DoctorConfig) -> CheckResult:
             "socket path contains a NUL byte — bind() can never succeed",
             fix="choose a plain path without control characters",
         )
-    if len(s) > _SOCKET_PATH_LIMIT:
+    s_bytes = len(os.fsencode(s))
+    if s_bytes > _SOCKET_PATH_LIMIT:
         return CheckResult(
             "socket",
             "fail",
-            f"socket path is {len(s)} chars (> {_SOCKET_PATH_LIMIT}); AF_UNIX sun_path caps at ~104",
+            f"socket path is {s_bytes} bytes (> {_SOCKET_PATH_LIMIT}); AF_UNIX sun_path caps at ~104",
             fix="use a shorter path (e.g. under /tmp or $XDG_RUNTIME_DIR)",
         )
     if not _parent_writable(path.parent):
@@ -490,6 +534,19 @@ def check_socket(cfg: DoctorConfig) -> CheckResult:
             "fail",
             f"socket parent directory not writable: {path.parent}",
             fix="create it / choose a writable location (--socket)",
+        )
+    if path.is_dir():
+        return CheckResult(
+            "socket",
+            "fail",
+            f"socket path is a directory: {s}",
+            fix="remove the directory or choose a socket file path (--socket)",
+        )
+    if path.is_symlink() and not path.exists():
+        return CheckResult(
+            "socket",
+            "warn",
+            f"broken symlink at socket path {s} (will be replaced)",
         )
     if path.exists():
         probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -513,10 +570,12 @@ def check_socket(cfg: DoctorConfig) -> CheckResult:
             )
         finally:
             probe.close()
-    return CheckResult("socket", "ok", f"{s} — parent writable, {len(s)} chars (≤ {_SOCKET_PATH_LIMIT})")
+    return CheckResult("socket", "ok", f"{s} — parent writable, {s_bytes} bytes (≤ {_SOCKET_PATH_LIMIT})")
 
 
 _ARECORD_CARD_RE = re.compile(r"^card\s+(\d+):\s*(.+?),\s*device\s+(\d+):")
+_VIRTUAL_ALSA_PREFIXES = frozenset({"default", "sysdefault", "pulse", "pipewire", "dsnoop", "dmix", "null"})
+_UNSET = object()
 
 
 def parse_arecord_list(text: str) -> list[tuple[int, str, int]]:
@@ -529,7 +588,7 @@ def parse_arecord_list(text: str) -> list[tuple[int, str, int]]:
     return out
 
 
-def check_alsa(cfg: DoctorConfig) -> CheckResult:
+def check_alsa(cfg: DoctorConfig, *, settings: Any = _UNSET) -> CheckResult:
     if platform.system() != "Linux":
         return CheckResult("alsa", "skip", f"non-Linux host ({platform.system()}) — ALSA enumeration is production-only")
     if shutil.which("arecord") is None:
@@ -543,6 +602,13 @@ def check_alsa(cfg: DoctorConfig) -> CheckResult:
         proc = subprocess.run(["arecord", "-l"], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError) as exc:
         return CheckResult("alsa", "fail", f"arecord -l failed: {exc}")
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        return CheckResult(
+            "alsa",
+            "fail",
+            f"arecord -l exited {proc.returncode}: {tail[-1] if tail else '(no output)'}",
+        )
     devices = parse_arecord_list(proc.stdout)
     if not devices:
         return CheckResult(
@@ -554,52 +620,103 @@ def check_alsa(cfg: DoctorConfig) -> CheckResult:
     summary = ", ".join(f"card {c}: {n}" for c, n, _ in devices[:4])
     if len(devices) > 4:
         summary += f", … ({len(devices)} total)"
-    # Configured audio_device: verify it refers to an enumerated card when it
-    # uses the hw:NAME form (name-based and 'default' specs can't be verified).
-    from atcaption_daemon.settings import SettingsStore
-
-    settings_path = Path(cfg.settings_path) if cfg.settings_path else default_settings_path()
+    # Configured audio_device: verify hw/plughw specs against enumerated devices;
+    # virtual/alias specs ('default', 'sysdefault', 'pulse', …) are always valid.
     audio_device: str | None = None
-    if settings_path.is_file():
-        audio_device = SettingsStore(settings_path).load().audio_device
+    if settings is _UNSET:
+        from atcaption_daemon.settings import SettingsStore
+
+        settings_path = Path(cfg.settings_path) if cfg.settings_path else default_settings_path()
+        if settings_path.is_file():
+            audio_device = SettingsStore(settings_path).load().audio_device
+    elif settings is not None:
+        audio_device = getattr(settings, "audio_device", None)
+
     if audio_device:
-        m = re.match(r"(?:hw|plughw):(\d+)", audio_device)
-        if m:
-            card = int(m.group(1))
-            cards = {c for c, _, _ in devices}
-            if card not in cards:
-                return CheckResult(
-                    "alsa",
-                    "warn",
-                    f"settings.audio_device '{audio_device}' refers to card {card}, not enumerated ({summary})",
-                    fix="check the card number (arecord -l) or set audio_device to 'default'",
-                )
+        prefix = audio_device.split(":", 1)[0].strip().lower()
+        if prefix in _VIRTUAL_ALSA_PREFIXES:
+            pass
         else:
-            names = {n for _, n, _ in devices}
-            if not any(n in audio_device or audio_device in n for n in names):
-                return CheckResult(
-                    "alsa",
-                    "warn",
-                    f"settings.audio_device '{audio_device}' does not obviously match any enumerated card ({summary})",
-                )
+            m_num = re.match(r"^(?:hw|plughw):(\d+)(?:,(\d+))?$", audio_device.strip(), re.IGNORECASE)
+            if m_num:
+                card = int(m_num.group(1))
+                dev = int(m_num.group(2)) if m_num.group(2) is not None else None
+                cards = {c for c, _, _ in devices}
+                if card not in cards:
+                    return CheckResult(
+                        "alsa",
+                        "warn",
+                        f"settings.audio_device '{audio_device}' refers to card {card}, not enumerated ({summary})",
+                        fix="check the card number (arecord -l) or set audio_device to 'default'",
+                    )
+                if dev is not None and (card, dev) not in {(c, d) for c, _, d in devices}:
+                    return CheckResult(
+                        "alsa",
+                        "warn",
+                        f"settings.audio_device '{audio_device}' refers to card {card} device {dev}, not enumerated ({summary})",
+                        fix="check card,device with arecord -l or set audio_device to 'default'",
+                    )
+            else:
+                m_card = re.match(r"^(?:hw|plughw):CARD=([^,]+)", audio_device.strip(), re.IGNORECASE)
+                if m_card:
+                    want = m_card.group(1).strip().lower()
+                    card_tokens = {
+                        tok
+                        for _, n, _ in devices
+                        for tok in (n.lower(), n.split("[", 1)[0].strip().lower())
+                    }
+                    if want not in card_tokens:
+                        return CheckResult(
+                            "alsa",
+                            "warn",
+                            f"settings.audio_device '{audio_device}' refers to card '{m_card.group(1)}', not enumerated ({summary})",
+                        )
+                else:
+                    names = {n for _, n, _ in devices}
+                    if not any(n in audio_device or audio_device in n for n in names):
+                        return CheckResult(
+                            "alsa",
+                            "warn",
+                            f"settings.audio_device '{audio_device}' does not obviously match any enumerated card ({summary})",
+                        )
     return CheckResult("alsa", "ok", f"{len(devices)} capture device(s) — {summary}")
 
 
-def check_version(cfg: DoctorConfig, manifest_path: Path | None, manifest: dict[str, Any]) -> CheckResult:
+def check_version(
+    cfg: DoctorConfig,
+    manifest_path: Path | None,
+    manifest: dict[str, Any],
+    *,
+    fallback_version: str | None = None,
+) -> CheckResult:
     model_path = Path(cfg.model) if cfg.model else DEFAULT_MODEL
-    fallback = version_string(model_path)
-    if manifest_path is None or not manifest:
+    fallback = fallback_version if fallback_version is not None else version_string(model_path)
+    if manifest_path is None:
+        if cfg.version_path is not None:
+            return CheckResult(
+                "version",
+                "warn",
+                f"specified VERSION manifest not found: {cfg.version_path} — identity from git: {fallback}",
+                fix="pass a valid --version-file or generate dist/VERSION via deploy/version.py",
+            )
         return CheckResult(
             "version",
             "warn",
             f"no VERSION manifest — identity from git: {fallback}",
             fix="staging emits dist/VERSION (deploy/version.py); set $ATCAPTION_VERSION on installed systems",
         )
+    if not manifest:
+        return CheckResult(
+            "version",
+            "warn",
+            f"VERSION manifest unreadable/corrupt ({manifest_path}) — identity from git: {fallback}",
+            fix="regenerate dist/VERSION via deploy/version.py",
+        )
     vs = manifest.get("version_string") or fallback
-    git = manifest.get("git") or {}
+    git = _as_dict(manifest.get("git"))
     sha = git.get("short_sha") or "?"
     dirty = "-dirty" if git.get("dirty") else ""
-    model_ver = (manifest.get("model") or {}).get("version") or "?"
+    model_ver = _as_dict(manifest.get("model")).get("version") or "?"
     return CheckResult(
         "version",
         "ok",
@@ -611,8 +728,6 @@ def check_version(cfg: DoctorConfig, manifest_path: Path | None, manifest: dict[
 # runner + report
 # ---------------------------------------------------------------------------
 
-_CHECKS = ("python", "model", "crispasr", "hotwords", "airports", "settings", "socket", "alsa", "version")
-
 
 def run_doctor(cfg: DoctorConfig | None = None) -> DoctorReport:
     """Run every check; never raises (a crashing check becomes a fail)."""
@@ -622,7 +737,21 @@ def run_doctor(cfg: DoctorConfig | None = None) -> DoctorReport:
     )
     manifest_path = _find_version_manifest(cfg)
     manifest = _load_version_manifest(manifest_path)
-    report.version_line = str(manifest.get("version_string") or version_string(Path(cfg.model) if cfg.model else DEFAULT_MODEL))
+    model_path = Path(cfg.model) if cfg.model else DEFAULT_MODEL
+    fallback_version: str | None = None
+    manifest_vs = manifest.get("version_string")
+    if manifest_vs:
+        report.version_line = str(manifest_vs)
+    else:
+        fallback_version = version_string(model_path)
+        report.version_line = fallback_version
+
+    loaded_settings: list[Any] = [None]
+
+    def _run_settings() -> CheckResult:
+        res, loaded = _check_settings_and_load(cfg)
+        loaded_settings[0] = loaded
+        return res
 
     checks: list[tuple[str, Any]] = [
         ("python", lambda: check_python()),
@@ -630,10 +759,10 @@ def run_doctor(cfg: DoctorConfig | None = None) -> DoctorReport:
         ("crispasr", lambda: check_crispasr(cfg, manifest)),
         ("hotwords", lambda: check_hotwords(cfg)),
         ("airports", lambda: check_airports(cfg)),
-        ("settings", lambda: check_settings(cfg)),
+        ("settings", _run_settings),
         ("socket", lambda: check_socket(cfg)),
-        ("alsa", lambda: check_alsa(cfg)),
-        ("version", lambda: check_version(cfg, manifest_path, manifest)),
+        ("alsa", lambda: check_alsa(cfg, settings=loaded_settings[0])),
+        ("version", lambda: check_version(cfg, manifest_path, manifest, fallback_version=fallback_version)),
     ]
     for name, fn in checks:
         try:
@@ -695,6 +824,11 @@ def build_doctor_parser():
         action="store_true",
         help="skip the slow parts (model sha256, crispasr --version probe, crispasr sha256)",
     )
+    p.add_argument(
+        "--json",
+        action="store_true",
+        help="emit machine-readable JSON instead of the human-readable report",
+    )
     return p
 
 
@@ -710,7 +844,10 @@ def doctor_main(argv: list[str] | None = None) -> int:
         quick=args.quick,
     )
     report = run_doctor(cfg)
-    print(format_doctor_report(report))
+    if args.json:
+        print(json.dumps(report.to_json(), indent=2, ensure_ascii=False))
+    else:
+        print(format_doctor_report(report))
     return report.exit_code
 
 

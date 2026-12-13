@@ -177,11 +177,20 @@ class AlsaLiveSource(AudioSource):
             self.open()
         assert self._proc is not None
         while True:
-            while len(self._buf) - self._buf_off >= FRAME_BYTES:
-                frame = bytes(self._buf[self._buf_off : self._buf_off + FRAME_BYTES])
-                self._buf_off += FRAME_BYTES
-                self._monitor_level(frame)
-                yield frame
+            avail = len(self._buf) - self._buf_off
+            if avail >= FRAME_BYTES:
+                # Extract frames under a transient memoryview so no live export
+                # can outlive the block (e.g. if close() runs while suspended at yield).
+                n_frames = avail // FRAME_BYTES
+                with memoryview(self._buf) as mv:
+                    frames = [
+                        bytes(mv[self._buf_off + i * FRAME_BYTES : self._buf_off + (i + 1) * FRAME_BYTES])
+                        for i in range(n_frames)
+                    ]
+                self._buf_off += n_frames * FRAME_BYTES
+                for frame in frames:
+                    self._monitor_level(frame)
+                    yield frame
             if self._buf_off >= len(self._buf):
                 self._buf.clear()
                 self._buf_off = 0
@@ -203,6 +212,8 @@ class AlsaLiveSource(AudioSource):
                 self._buf += data
                 continue
             # EOF: the child exited (or closed stdout). Drain, classify, restart.
+            self._buf.clear()
+            self._buf_off = 0
             rc = self._reap()
             self._join_stderr_thread()
             err = self._drain_stderr_tail()

@@ -460,3 +460,73 @@ def test_regress_real_stack_red_on_injected_change(tmp_path: Path):
 
     rc = regress_main(["--manifest", str(p), "--log-level", "error"])
     assert rc == 1
+
+
+def test_regress_isolates_from_ambient_settings(tmp_path: Path, monkeypatch):
+    ambient = tmp_path / "ambient_settings.json"
+    from atcaption_daemon.settings import Settings, SettingsStore
+
+    # Squelch=0.99 would silence the synthetic tone if leaked into regress.
+    SettingsStore(ambient).save(Settings(squelch=0.99))
+    monkeypatch.setattr("atcaption_daemon.harness.default_settings_path", lambda: ambient)
+    manifest, _ = make_regress_env(
+        tmp_path,
+        [{"file": "a.wav", "transcription": "alpha bravo", "expected_text": "alpha bravo"}],
+    )
+    report = run_regress(RegressConfig(manifest_path=manifest), stack=scripted_stack(["alpha bravo"]))
+    assert report.passed
+
+
+def test_regress_single_fixture_manifest_load_and_update(tmp_path: Path):
+    speech_wav(tmp_path / "clip.wav", tone_sec=0.5)
+    m = tmp_path / "fixture.json"
+    m.write_text(
+        json.dumps(
+            {"file": "clip.wav", "transcription": "alpha bravo", "expected_text": "stale"},
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    _, assets = load_manifest(m)
+    assert len(assets) == 1
+    report = run_regress(
+        RegressConfig(manifest_path=m, update=True),
+        stack=scripted_stack(["alpha bravo"]),
+    )
+    assert report.updated and report.passed
+    assert report.unexpected_finals == []
+    assert report.corpus_wer == 0.0
+    updated_doc = json.loads(m.read_text(encoding="utf-8"))
+    assert updated_doc["expected_text"] == "alpha bravo"
+    assert updated_doc["wer_vs_truth"] == 0.0
+
+
+def test_regress_report_formatting_and_json_details():
+    r_wer = _report()
+    r_wer.results[0].wer = 0.08
+    r_wer.results[0].wer_over = True
+    text_wer = format_regress_report(r_wer)
+    assert "FAIL!" in text_wer and "(> 0.07)" in text_wer
+
+    r_extra = _report(finals=["alpha bravo", "charlie delta", "echo foxtrot", "extra phrase"])
+    text_extra = format_regress_report(r_extra)
+    assert "0 asset(s) regressed" not in text_extra
+    assert "1 unexpected final(s)" in text_extra
+    js = r_extra.to_json()
+    assert js["unexpected_finals"] == 1
+    assert js["unexpected_final_texts"] == ["extra phrase"]
+
+
+def test_update_manifest_preserves_duplicate_filenames_by_index(tmp_path: Path):
+    p = tmp_path / "dup.json"
+    data = {
+        "assets": [
+            {"file": "a.wav", "transcription": "alpha", "expected_text": "old 1"},
+            {"file": "a.wav", "transcription": "bravo", "expected_text": "old 2"},
+        ]
+    }
+    p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    update_manifest(p, data["assets"], ["new 1", "new 2"], [0.0, 0.1])
+    out = json.loads(p.read_text(encoding="utf-8"))
+    assert [a["expected_text"] for a in out["assets"]] == ["new 1", "new 2"]

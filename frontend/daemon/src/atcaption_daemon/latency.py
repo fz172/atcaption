@@ -64,8 +64,6 @@ TARGET_FINAL_AFTER_END_SEC = 4.0
 #: records it as out-of-scope rather than pretending to measure it.
 TARGET_UI_EVENT_DISPLAY_MS = 100
 
-_METRICS = ("gate_ms", "queue_ms", "inference_ms", "e2e_ms", "open_to_final_ms")
-
 
 @dataclass(frozen=True, slots=True)
 class LatencyRow:
@@ -82,28 +80,33 @@ class LatencyRow:
     decode_x_rt: float | None = None
 
 
+def _pct_sorted(sorted_vals: Sequence[float], p: float) -> float:
+    """Nearest-rank percentile over a non-empty sorted sequence."""
+    if p <= 0:
+        return sorted_vals[0]
+    if p >= 100:
+        return sorted_vals[-1]
+    rank = math.ceil(p / 100.0 * len(sorted_vals))
+    return sorted_vals[max(0, min(rank, len(sorted_vals)) - 1)]
+
+
 def percentile(values: Sequence[float], p: float) -> float | None:
     """Nearest-rank percentile (None on empty input). p in [0, 100]."""
     vals = sorted(v for v in values if v is not None and math.isfinite(v))
     if not vals:
         return None
-    if p <= 0:
-        return vals[0]
-    if p >= 100:
-        return vals[-1]
-    rank = math.ceil(p / 100.0 * len(vals))
-    return vals[max(0, min(rank, len(vals)) - 1)]
+    return _pct_sorted(vals, p)
 
 
 def _stats(values: Iterable[float | None]) -> dict[str, float | None]:
-    vals = [v for v in values if v is not None and math.isfinite(v)]
+    vals = sorted(v for v in values if v is not None and math.isfinite(v))
     if not vals:
         return {"min": None, "p50": None, "p90": None, "max": None}
     return {
-        "min": round(min(vals), 1),
-        "p50": round(percentile(vals, 50), 1),  # type: ignore[arg-type]
-        "p90": round(percentile(vals, 90), 1),  # type: ignore[arg-type]
-        "max": round(max(vals), 1),
+        "min": round(vals[0], 1),
+        "p50": round(_pct_sorted(vals, 50), 1),
+        "p90": round(_pct_sorted(vals, 90), 1),
+        "max": round(vals[-1], 1),
     }
 
 
@@ -129,7 +132,9 @@ class LatencyCollector:
 
     def dump_jsonl(self, path: Path | str) -> int:
         rows = self.rows
-        with open(path, "w", encoding="utf-8") as fh:
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("w", encoding="utf-8") as fh:
             for row in rows:
                 fh.write(json.dumps(asdict(row), ensure_ascii=False) + "\n")
         return len(rows)
@@ -142,13 +147,15 @@ class LatencyCollector:
         decode = [r.decode_x_rt for r in rows if r.decode_x_rt is not None]
         e2e = [r.e2e_ms for r in rows]
         inf = [r.inference_ms for r in rows if r.inference_ms is not None]
+        e2e_stats = _stats(e2e)
+        inf_stats = _stats(inf)
         return {
             "n": len(rows),
             "audio_sec_total": round(sum(r.audio_sec for r in rows), 1),
             "gate_ms": _stats(r.gate_ms for r in rows),
             "queue_ms": _stats(r.queue_ms for r in rows),
-            "inference_ms": _stats(r.inference_ms for r in rows),
-            "e2e_ms": _stats(e2e),
+            "inference_ms": inf_stats,
+            "e2e_ms": e2e_stats,
             "open_to_final_ms": _stats(r.open_to_final_ms for r in rows),
             "decode_x_rt_p50": round(percentile(decode, 50), 1) if decode else None,
             # §6.1 model-residency overhead: the first utterance pays the
@@ -156,14 +163,14 @@ class LatencyCollector:
             # Inference-based (not e2e): e2e inverts under batch-pacing queue
             # backlog, inference wall time is pace-independent.
             "first_e2e_ms": round(e2e[0], 1) if e2e else None,
-            "median_e2e_ms": round(percentile(e2e, 50), 1) if e2e else None,  # type: ignore[arg-type]
+            "median_e2e_ms": e2e_stats["p50"],
             "first_inference_ms": round(inf[0], 1) if inf else None,
-            "median_inference_ms": round(percentile(inf, 50), 1) if inf else None,  # type: ignore[arg-type]
+            "median_inference_ms": inf_stats["p50"],
         }
 
 
 def _pace_label(pacing: float | None) -> str:
-    return "fast" if pacing is None else f"{pacing:g}x"
+    return "fast" if pacing is None or pacing == 0 else f"{pacing:g}x"
 
 
 def _ms(v: float | None) -> str:
@@ -183,7 +190,7 @@ def format_summary_section(summary: dict[str, Any], *, pacing: float | None = No
     """
     if not summary or summary.get("n", 0) == 0:
         return ["  latency    : (no utterances recorded)"]
-    realtime = pacing is not None and pacing <= 1.0
+    realtime = pacing is not None and 0.0 < pacing <= 1.0
     lines = [f"  latency    : {summary['n']} utterance(s) @ {_pace_label(pacing)}"]
     inf = summary["inference_ms"]
     dec = summary.get("decode_x_rt_p50")
@@ -196,7 +203,7 @@ def format_summary_section(summary: dict[str, Any], *, pacing: float | None = No
     # Inference wall time is pace-independent, so this leg is honest at any
     # pacing (e2e-based residency inverts under batch backlog — don't use it).
     fi, mi = summary.get("first_inference_ms"), summary.get("median_inference_ms")
-    if fi is not None and mi:
+    if fi is not None and mi is not None:
         lines.append(
             f"    residency (§6.1): first-utterance inference {_ms(fi)} ms "
             f"vs median {_ms(mi)} ms (step-graph cache warm-up shows here)"
@@ -214,11 +221,14 @@ def format_summary_section(summary: dict[str, Any], *, pacing: float | None = No
         # §6.4 targets — computed and compared (done-when).
         target_ms = TARGET_FINAL_AFTER_END_SEC * 1000
         p90 = e2e["p90"]
-        verdict = "within" if p90 is not None and p90 <= target_ms else "ABOVE"
-        lines.append(
-            f"    §6.4 final-after-end: target ≤ {TARGET_FINAL_AFTER_END_SEC:.0f} s (Pi 5 CPU, projected — "
-            f"hardware-unverified) | dev p90 {p90 / 1000:.2f} s → {verdict} target (dev-machine baseline)"
-        )
+        if p90 is None:
+            lines.append("    §6.4 final-after-end: N/A (no finite e2e samples)")
+        else:
+            verdict = "within" if p90 <= target_ms else "ABOVE"
+            lines.append(
+                f"    §6.4 final-after-end: target ≤ {TARGET_FINAL_AFTER_END_SEC:.0f} s (Pi 5 CPU, projected — "
+                f"hardware-unverified) | dev p90 {p90 / 1000:.2f} s → {verdict} target (dev-machine baseline)"
+            )
     else:
         lines.append(
             f"    §6.4 final-after-end: N/A at {_pace_label(pacing)} pacing — e2e carries queue dwell"

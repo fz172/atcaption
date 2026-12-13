@@ -272,3 +272,37 @@ def test_cli_accepts_latency_out(tmp_path):
 
     args = build_parser().parse_args(["clip.wav", "--latency-out", str(tmp_path / "lat.jsonl")])
     assert args.latency_out == tmp_path / "lat.jsonl"
+
+
+def test_latency_edge_cases_and_summary_dedup(tmp_path):
+    # pacing=0.0 is unpaced/fast → must suppress wall-clock verdict
+    col = LatencyCollector()
+    col.record(_row(0, e2e_ms=8000.0, inference_ms=100.0, decode_x_rt=50.0))
+    text_zero = "\n".join(format_summary_section(col.summary(), pacing=0.0))
+    assert "fast" in text_zero and "within target" not in text_zero and "ABOVE" not in text_zero
+
+    # p90=None in e2e_ms must not raise TypeError
+    summary_none = col.summary()
+    summary_none["e2e_ms"] = {"min": None, "p50": None, "p90": None, "max": None}
+    text_none = "\n".join(format_summary_section(summary_none, pacing=1.0))
+    assert "no finite e2e samples" in text_none
+
+    # dump_jsonl creates missing parent directories
+    nested = tmp_path / "sub" / "dir" / "lat.jsonl"
+    assert col.dump_jsonl(nested) == 1
+    assert nested.is_file()
+
+    # format_summary omits redundant submit->final line at fast pacing & when latency_summary is present
+    wav = speech_wav(tmp_path / "clip.wav")
+    cfg = make_cfg(tmp_path, [wav], pacing=None)
+    res = HarnessResult(
+        clips=1,
+        audio_sec=1.6,
+        pacing=None,
+        latency_ms=[1234],
+        latency_summary=col.summary(),
+    )
+    rendered = format_summary(res, cfg)
+    assert "(submit→final)" not in rendered
+    res_no_sum = HarnessResult(clips=1, audio_sec=1.6, pacing=None, latency_ms=[1234])
+    assert "(submit→final)" not in format_summary(res_no_sum, cfg)

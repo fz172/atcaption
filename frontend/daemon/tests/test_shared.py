@@ -72,3 +72,50 @@ def test_airports_haversine_antipodal_clamp():
     mod = shared.airports_module()
     d = mod.haversine_km(0.0, 0.0, 0.0, 180.0)
     assert d == pytest.approx(math.pi * mod.EARTH_RADIUS_KM, rel=1e-6)
+
+
+def test_wer_atc_normalization_thread_safe():
+    import threading
+
+    mod = shared.wer_module()
+    barrier = threading.Barrier(2)
+    other_thread_saw: list[list[str]] = []
+
+    def worker():
+        barrier.wait()
+        # Should not be clobbered by main thread's context manager.
+        other_thread_saw.append(mod.eval_normalize_words("runway two seven"))
+
+    t = threading.Thread(target=worker)
+    t.start()
+    with mod.atc_normalization(False):
+        barrier.wait()
+        assert mod.eval_normalize_words("runway two seven") == ["runway", "two", "seven"]
+    t.join()
+    assert other_thread_saw == [["runway", "27"]]
+
+
+def test_wer_load_sibling_reuses_shared_normalize(monkeypatch):
+    import sys
+
+    mod = shared.wer_module()
+    norm = shared.load("normalize")
+    monkeypatch.setitem(sys.modules, "atcaption_shared_normalize", norm)
+    # Force fallback import path by simulating missing atcaption package import
+    import importlib.util
+    from pathlib import Path
+
+    wer_path = Path(mod.__file__)
+    spec = importlib.util.spec_from_file_location("_test_wer_isolated", wer_path)
+    assert spec and spec.loader
+    real_import = __builtins__["__import__"] if isinstance(__builtins__, dict) else __builtins__.__import__
+
+    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "atcaption.normalize":
+            raise ImportError("simulated missing root pkg")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr("builtins.__import__", fake_import)
+    isolated = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(isolated)
+    assert isolated.normalize_atc is norm.normalize_atc

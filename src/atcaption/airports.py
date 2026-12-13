@@ -12,6 +12,7 @@ including the lean inference environments.
 from __future__ import annotations
 
 import csv
+import heapq
 import math
 import re
 from dataclasses import dataclass
@@ -145,7 +146,7 @@ def find_airports_near(
     cos_lat = math.cos(math.radians(max_abs_lat))
     dlon = 180.0 if (cos_lat < 1e-6 or max_abs_lat >= 90.0) else min(180.0, dlat / cos_lat + 1e-6)
 
-    hits: list[tuple[AirportRecord, float]] = []
+    best_by_name: dict[str, tuple[AirportRecord, float]] = {}
     for rec in records:
         if types is not None and rec.type not in types:
             continue
@@ -157,20 +158,12 @@ def find_airports_near(
                 continue
         d = haversine_km(lat, lon, rec.lat, rec.lon)
         if d <= radius_km:
-            hits.append((rec, d))
-    hits.sort(key=lambda t: t[1])
+            key = rec.spoken_name.lower()
+            prev = best_by_name.get(key)
+            if prev is None or d < prev[1]:
+                best_by_name[key] = (rec, d)
 
-    seen: set[str] = set()
-    out: list[tuple[AirportRecord, float]] = []
-    for rec, d in hits:
-        key = rec.spoken_name.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append((rec, d))
-        if len(out) >= top_k:
-            break
-    return out
+    return heapq.nsmallest(top_k, best_by_name.values(), key=lambda t: t[1])
 
 
 _HOTWORD_STRIP_RE = re.compile(r"[,'\"`()\.]")

@@ -42,6 +42,8 @@ import json
 import logging
 import re
 import sys
+import tempfile
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -148,6 +150,7 @@ class RegressReport:
             "assets": len(self.results),
             "matched": self.matched,
             "unexpected_finals": len(self.unexpected_finals),
+            "unexpected_final_texts": list(self.unexpected_finals),
             "harness_errors": self.harness_errors,
             "harness_drops": self.harness_drops,
             "max_wer": self.max_wer,
@@ -189,7 +192,14 @@ def load_manifest(path: Path) -> tuple[Path, list[dict[str, Any]]]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise RegressError(f"cannot read manifest {path}: {exc}") from exc
-    assets = data.get("assets") if isinstance(data, dict) else None
+    if (
+        isinstance(data, dict)
+        and "assets" not in data
+        and all(k in data for k in ("file", "transcription", "expected_text"))
+    ):
+        assets: Any = [data]
+    else:
+        assets = data.get("assets") if isinstance(data, dict) else None
     if not isinstance(assets, list) or not assets:
         raise RegressError(f"manifest {path}: 'assets' must be a non-empty list")
     base = path.parent
@@ -219,17 +229,17 @@ def match_finals(
     identically. Results are aligned to ``assets`` order; a final that matches
     no golden is *unexpected*, an asset no final matched is *missing*.
     """
-    remaining: list[tuple[int, tuple[str, ...]]] = [(i, tuple(_TOK(a["expected_text"]))) for i, a in enumerate(assets)]
+    by_tokens: dict[tuple[str, ...], deque[int]] = {}
+    for i, a in enumerate(assets):
+        by_tokens.setdefault(tuple(_TOK(a["expected_text"])), deque()).append(i)
     got_by_asset: dict[int, str] = {}
     unexpected: list[str] = []
     for f in finals:
-        toks = tuple(_TOK(f))
-        hit = next((i for i, t in remaining if t == toks), None)
-        if hit is None:
-            unexpected.append(f)
+        q = by_tokens.get(tuple(_TOK(f)))
+        if q:
+            got_by_asset[q.popleft()] = f
         else:
-            got_by_asset[hit] = f
-            remaining.remove((hit, toks))
+            unexpected.append(f)
     results: list[RegressAssetResult] = []
     for i, a in enumerate(assets):
         got = got_by_asset.get(i)
@@ -294,14 +304,24 @@ def run_regress(
     inputs = tuple(Path(a["_path"]) for a in assets)
 
     log.info("regress: %d asset(s) from %s", len(assets), cfg.manifest_path)
-    hcfg = HarnessConfig(
-        inputs=inputs,
-        pacing=cfg.pacing,
-        config_path=cfg.config_path,
-        model=cfg.model,
-        crispasr_bin=cfg.crispasr_bin,
-    )
-    res: HarnessResult = run_harness(hcfg, stack=stack, logger=log)
+
+    def _run_with_config(config_path: Path) -> HarnessResult:
+        hcfg = HarnessConfig(
+            inputs=inputs,
+            pacing=cfg.pacing,
+            config_path=config_path,
+            model=cfg.model,
+            crispasr_bin=cfg.crispasr_bin,
+        )
+        return run_harness(hcfg, stack=stack, logger=log)
+
+    if cfg.config_path is None:
+        # Isolate from the user's ambient ~/.config/atcaption/settings.json so
+        # saved squelch/location/logging/gps never perturb deterministic regression.
+        with tempfile.TemporaryDirectory(prefix="atcaption-regress-") as tmp_dir:
+            res = _run_with_config(Path(tmp_dir) / "settings.json")
+    else:
+        res = _run_with_config(cfg.config_path)
 
     results, unexpected = match_finals(res.final_texts, assets)
 
@@ -316,11 +336,14 @@ def run_regress(
     )
 
     # WER quality gate (frozen shared scorer — training/benchmarks methodology).
+    wer_cache: dict[tuple[str, str], tuple[float, int, int]] = {}
     tot_err = tot_ref = 0
     for r, a in zip(results, assets):
         if r.got_text is None:
             continue
-        wer, err, nref = _score_asset_wer(a["transcription"], r.got_text)
+        score = _score_asset_wer(a["transcription"], r.got_text)
+        wer_cache[(a["transcription"], r.got_text)] = score
+        wer, err, nref = score
         r.wer = round(wer, 4)
         r.wer_over = wer > cfg.max_wer
         tot_err += err
@@ -330,7 +353,7 @@ def run_regress(
     report.corpus_wer = round(tot_err / tot_ref, 4) if tot_ref else 0.0
 
     if cfg.update:
-        _maybe_update(report, cfg, assets, res)
+        _maybe_update(report, cfg, assets, res, wer_cache=wer_cache)
 
     return report
 
@@ -340,6 +363,8 @@ def _maybe_update(
     cfg: RegressConfig,
     assets: list[dict[str, Any]],
     res: HarnessResult,
+    *,
+    wer_cache: dict[tuple[str, str], tuple[float, int, int]] | None = None,
 ) -> None:
     """Re-baseline the manifest from a structurally clean run (``--update``).
 
@@ -358,10 +383,17 @@ def _maybe_update(
             len(assets),
         )
         return
+    cache = wer_cache if wer_cache is not None else {}
     new_texts: list[str] = []
     new_wers: list[float] = []
+    tot_err = tot_ref = 0
     for a, final in zip(assets, res.final_texts):
-        wer, _, _ = _score_asset_wer(a["transcription"], final)
+        key = (a["transcription"], final)
+        score = cache.get(key)
+        if score is None:
+            score = _score_asset_wer(a["transcription"], final)
+            cache[key] = score
+        wer, err, nref = score
         if wer > cfg.max_wer:
             _LOG.warning(
                 "regress --update refused: %s decode WER %.4f > %.4f",
@@ -372,6 +404,8 @@ def _maybe_update(
             return
         new_texts.append(final)
         new_wers.append(round(wer, 4))
+        tot_err += err
+        tot_ref += nref
     update_manifest(Path(cfg.manifest_path), assets, new_texts, new_wers)
     report.updated = True
     report.rescored = sum(
@@ -379,6 +413,22 @@ def _maybe_update(
         for a, t, w in zip(assets, new_texts, new_wers)
         if a.get("expected_text") != t or a.get("wer_vs_truth") != w
     )
+    report.results = [
+        RegressAssetResult(
+            file=a["file"],
+            status="match",
+            expected_text=t,
+            got_text=t,
+            wer=w,
+            stored_wer=w,
+            wer_over=False,
+        )
+        for a, t, w in zip(assets, new_texts, new_wers)
+    ]
+    report.unexpected_finals = []
+    report.corpus_word_errors = tot_err
+    report.corpus_ref_words = tot_ref
+    report.corpus_wer = round(tot_err / tot_ref, 4) if tot_ref else 0.0
 
 
 def update_manifest(
@@ -395,17 +445,38 @@ def update_manifest(
     """
     path = Path(manifest_path)
     data = json.loads(path.read_text(encoding="utf-8"))
-    by_file = {a["file"]: (t, w) for a, t, w in zip(assets, new_texts, new_wers)}
     touched = 0
-    for entry in data.get("assets", []):
-        pair = by_file.get(entry.get("file"))
-        if pair is None:
-            continue
-        text, wer = pair
-        if entry.get("expected_text") != text or entry.get("wer_vs_truth") != wer:
+    if (
+        isinstance(data, dict)
+        and "assets" not in data
+        and all(k in data for k in ("file", "transcription", "expected_text"))
+    ):
+        text, wer = new_texts[0], new_wers[0]
+        if data.get("expected_text") != text or data.get("wer_vs_truth") != wer:
             touched += 1
-        entry["expected_text"] = text
-        entry["wer_vs_truth"] = wer
+        data["expected_text"] = text
+        data["wer_vs_truth"] = wer
+    else:
+        entries = data.get("assets", [])
+        if len(entries) == len(assets) and all(
+            e.get("file") == a["file"] for e, a in zip(entries, assets)
+        ):
+            for entry, text, wer in zip(entries, new_texts, new_wers):
+                if entry.get("expected_text") != text or entry.get("wer_vs_truth") != wer:
+                    touched += 1
+                entry["expected_text"] = text
+                entry["wer_vs_truth"] = wer
+        else:
+            by_file = {a["file"]: (t, w) for a, t, w in zip(assets, new_texts, new_wers)}
+            for entry in entries:
+                pair = by_file.get(entry.get("file"))
+                if pair is None:
+                    continue
+                text, wer = pair
+                if entry.get("expected_text") != text or entry.get("wer_vs_truth") != wer:
+                    touched += 1
+                entry["expected_text"] = text
+                entry["wer_vs_truth"] = wer
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp.replace(path)
@@ -424,11 +495,12 @@ def format_regress_report(report: RegressReport) -> str:
     ]
     for r in report.results:
         wer = f"{r.wer:.4f}" if r.wer is not None else "  n/a "
-        flag = "!" if r.wer_over else " "
-        if r.status == "match":
-            lines.append(f"  ok{flag}   {r.file:<52} wer {wer} (≤ {report.max_wer:.2f})")
+        if r.status == "match" and r.wer_over:
+            lines.append(f"  FAIL! {r.file:<52} wer {wer} (> {report.max_wer:.2f})")
+        elif r.status == "match":
+            lines.append(f"  ok    {r.file:<52} wer {wer} (≤ {report.max_wer:.2f})")
         else:  # missing — no final matched this asset's golden
-            lines.append(f"  {flag}FAIL  {r.file:<52} no final matched (missing utterance)")
+            lines.append(f"  FAIL  {r.file:<52} no final matched (missing utterance)")
     for f in report.unexpected_finals:
         lines.append(f"  FAIL  unexpected final: {f[:72]}")
     if report.harness_errors:
@@ -448,7 +520,17 @@ def format_regress_report(report: RegressReport) -> str:
         lines.append(f"  verdict    : PASS — {report.matched}/{len(report.results)} goldens reproduced")
     else:
         bad = sum(1 for r in report.results if r.status != "match" or r.wer_over)
-        lines.append(f"  verdict    : FAIL — {bad} asset(s) regressed")
+        reasons: list[str] = []
+        if bad:
+            reasons.append(f"{bad} asset(s) regressed")
+        elif report.unexpected_finals:
+            reasons.append(f"{len(report.unexpected_finals)} unexpected final(s)")
+        if report.harness_errors:
+            reasons.append(f"{report.harness_errors} error(s)")
+        if report.harness_drops:
+            reasons.append(f"{report.harness_drops} drop(s)")
+        detail = ", ".join(reasons) or "regression check failed"
+        lines.append(f"  verdict    : FAIL — {detail}")
     return "\n".join(lines)
 
 

@@ -182,6 +182,7 @@ class HotwordStackManager:
         self._airlines = _parse_hotword_file(airlines_file)
         self._mod = airports_mod if airports_mod is not None else overlay_mod.find_airports_module(src_dir)
         self._records: list = []
+        self._overlay_records: list = []
         self._by_ident: dict[str, object] = {}
         if load_index:
             if not index_file.is_file():
@@ -189,6 +190,9 @@ class HotwordStackManager:
                     f"airport index not found: {index_file} (run frontend/tools/build_airport_index.py)"
                 )
             self._records = self._mod.load_airport_index(index_file)
+            self._overlay_records = [
+                r for r in self._records if r.type in overlay_mod.DEFAULT_TYPES
+            ]
             for rec in self._records:
                 key = rec.ident.strip().upper()
                 if key and key not in self._by_ident:
@@ -268,14 +272,15 @@ class HotwordStackManager:
 
         # Layer 3: airport overlay (only when a location is active).
         overlay_id: str | None = None
-        if location is not None and self._records:
+        if location is not None and self._overlay_records:
             ov = overlay_mod.generate_overlay(
                 self._mod,
-                self._records,
+                self._overlay_records,
                 lat=location.lat,
                 lon=location.lon,
                 radius_nm=radius_nm,
                 top_k=self._top_k,
+                types=None,
             )
             phrases.extend(ov.phrases)
             overlay_id = ov.overlay_id

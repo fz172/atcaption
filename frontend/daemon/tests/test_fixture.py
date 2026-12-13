@@ -48,10 +48,22 @@ def test_fixture_integrity(manifest):
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     assert digest == manifest["sha256"], f"fixture changed: {digest} != {manifest['sha256']}"
     assert manifest["expected_text"].strip()
-    # the fixture must stay in step with its regression-suite source asset
+    # the fixture must stay in step with its regression-suite source asset & golden
     source = REPO_ROOT / manifest["source"]["repo_path"]
-    if source.is_file():
-        assert hashlib.sha256(source.read_bytes()).hexdigest() == manifest["sha256"]
+    assert source.is_file(), f"source asset missing: {source}"
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == manifest["sha256"]
+    atc_manifest = json.loads((REPO_ROOT / "frontend" / "daemon" / "tests" / "assets" / "atc" / "manifest.json").read_text())
+    by_file = {a["file"]: a for a in atc_manifest["assets"]}
+    assert by_file[source.name]["expected_text"] == manifest["expected_text"]
+
+
+def test_fixture_loads_as_regress_manifest():
+    from atcaption_daemon.regress import load_manifest
+
+    base, assets = load_manifest(MANIFEST)
+    assert base == FIXTURES
+    assert len(assets) == 1
+    assert assets[0]["file"] == "atc_smoke.wav"
 
 
 @requires_real_stack

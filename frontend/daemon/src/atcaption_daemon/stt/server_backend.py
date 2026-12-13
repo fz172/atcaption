@@ -27,14 +27,13 @@ Pure stdlib (``urllib``, ``wave``, ``io``) — §12.4.
 from __future__ import annotations
 
 import http.client
-import io
 import json
 import logging
 import os
+import struct
 import threading
 import time
 import urllib.parse
-import wave
 from dataclasses import dataclass
 from typing import Any, Sequence
 
@@ -133,6 +132,8 @@ class ServerTranscriber:
         self._log = logger or _LOG
         self._conn_lock = threading.Lock()
         self._conn: http.client.HTTPConnection | None = None
+        self._hw_cache_ref: Sequence[str] | None = None
+        self._hw_cache_csv: str = ""
 
     def close(self) -> None:
         """Close any cached keep-alive HTTP connection."""
@@ -157,9 +158,18 @@ class ServerTranscriber:
         """
         if not pcm:
             raise ValueError("empty PCM — nothing to transcribe")
+        hotwords_csv: str | None = None
+        if hotwords:
+            if hotwords is self._hw_cache_ref:
+                hotwords_csv = self._hw_cache_csv
+            else:
+                hotwords_csv = ",".join(h.strip() for h in hotwords if h and h.strip())
+                self._hw_cache_ref = hotwords
+                self._hw_cache_csv = hotwords_csv
         body, content_type = _encode_multipart(
-            wav_bytes=_pcm_to_wav(pcm, sample_rate=self._sample_rate),
-            hotwords=hotwords,
+            wav_header=_wav_header(len(pcm), sample_rate=self._sample_rate),
+            pcm=pcm,
+            hotwords_csv=hotwords_csv,
             hotwords_boost=hotwords_boost,
             language=self._language,
         )
@@ -223,22 +233,39 @@ class ServerTranscriber:
             raise ServerUnavailable("server unreachable")  # pragma: no cover
 
 
+def _wav_header(data_len: int, *, sample_rate: int) -> bytes:
+    """Build a 44-byte RIFF/WAVE header for 16-bit mono PCM."""
+    return struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        36 + data_len,
+        b"WAVE",
+        b"fmt ",
+        16,
+        1,  # PCM
+        1,  # mono
+        sample_rate,
+        sample_rate * 2,
+        2,  # block align
+        16,  # bits per sample
+        b"data",
+        data_len,
+    )
+
+
 def _pcm_to_wav(pcm: bytes, *, sample_rate: int) -> bytes:
-    """Wrap raw s16le mono PCM in a WAV container (stdlib ``wave``)."""
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)  # s16le
-        w.setframerate(sample_rate)
-        w.writeframes(pcm)
-    return buf.getvalue()
+    """Wrap raw s16le mono PCM in a WAV container."""
+    return _wav_header(len(pcm), sample_rate=sample_rate) + pcm
 
 
 def _encode_multipart(
     *,
-    wav_bytes: bytes,
-    hotwords: Sequence[str] | None,
-    hotwords_boost: float | None,
+    wav_bytes: bytes | None = None,
+    wav_header: bytes | None = None,
+    pcm: bytes | None = None,
+    hotwords: Sequence[str] | None = None,
+    hotwords_csv: str | None = None,
+    hotwords_boost: float | None = None,
     language: str,
 ) -> tuple[bytes, str]:
     """Build a multipart/form-data body (stdlib only — no requests/httpx)."""
@@ -253,15 +280,26 @@ def _encode_multipart(
         )
 
     parts.append(
-        f"--{boundary}\r\n"
-        'Content-Disposition: form-data; name="file"; filename="utterance.wav"\r\n'
-        "Content-Type: audio/x-wav\r\n\r\n".encode("utf-8")
-        + wav_bytes
-        + b"\r\n"
+        (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="utterance.wav"\r\n'
+            "Content-Type: audio/x-wav\r\n\r\n"
+        ).encode("utf-8")
     )
-    if hotwords:
+    if wav_header is not None and pcm is not None:
+        parts.append(wav_header)
+        parts.append(pcm)
+    elif wav_bytes is not None:
+        parts.append(wav_bytes)
+    else:
+        raise ValueError("either wav_bytes or (wav_header, pcm) is required")
+    parts.append(b"\r\n")
+
+    if hotwords_csv is None and hotwords:
+        hotwords_csv = ",".join(h.strip() for h in hotwords if h and h.strip())
+    if hotwords_csv:
         # Comma-separated list — the format the server documents (§6.1).
-        field("hotwords", ",".join(h.strip() for h in hotwords if h and h.strip()))
+        field("hotwords", hotwords_csv)
     if hotwords_boost is not None:
         field("hotwords_boost", repr(float(hotwords_boost)))
     field("beam_size", "1")  # ALWAYS explicit (§6.1: hotwords ignored under beam search)

@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import statistics
 import sys
 import threading
@@ -188,8 +189,8 @@ def parse_pacing(value: str) -> float | None:
         n = float(v)
     except ValueError:
         raise HarnessError(f"invalid pacing '{value}' (use 'fast', a number, or 'Nx')") from None
-    if n < 0:
-        raise HarnessError(f"invalid pacing '{value}' (must be >= 0)")
+    if not math.isfinite(n) or n < 0:
+        raise HarnessError(f"invalid pacing '{value}' (must be finite and >= 0)")
     return None if n == 0 else n
 
 
@@ -267,6 +268,8 @@ class _JsonlSink:
 
     def write(self, line: str) -> None:
         with self._lock:
+            if self._fh is None:
+                return
             self._fh.write(line + "\n")
             self._fh.flush()
             self._count += 1
@@ -440,7 +443,7 @@ def format_summary(res: HarnessResult, cfg: HarnessConfig) -> str:
         f"  utterances : {res.finals} final(s), {res.errors} error(s), "
         f"{res.drops} dropped, {res.warnings} warning(s)",
     ]
-    if res.latency_ms:
+    if not res.latency_summary and res.latency_ms and res.pacing is not None and 0.0 < res.pacing <= 1.0:
         lat = sorted(res.latency_ms)
         lines.append(
             f"  latency    : min {lat[0]} / median {int(statistics.median(lat))} / "
@@ -578,8 +581,8 @@ def main(argv: list[str] | None = None) -> int:
         inputs = tuple(resolve_inputs(args.inputs))
         if args.pad_noise is not None and not 0.0 <= args.pad_noise <= 1.0:
             raise HarnessError(f"--pad-noise must be in [0, 1], got {args.pad_noise}")
-        if args.pad_sec < 0 or args.gap_sec < 0:
-            raise HarnessError("--pad-sec and --gap-sec must be >= 0")
+        if not math.isfinite(args.pad_sec) or not math.isfinite(args.gap_sec) or args.pad_sec < 0 or args.gap_sec < 0:
+            raise HarnessError("--pad-sec and --gap-sec must be finite and >= 0")
         cfg = HarnessConfig(
             inputs=inputs,
             pacing=pacing,

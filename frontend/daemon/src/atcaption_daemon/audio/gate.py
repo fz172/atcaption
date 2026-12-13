@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import array
 import math
+import sys
 import warnings
 from collections import deque
 from dataclasses import dataclass
@@ -49,16 +50,18 @@ def rms_normalized(frame: bytes) -> float:
     n_bytes = len(frame) - len(frame) % SAMPLE_WIDTH
     if n_bytes == 0:
         return 0.0
-    if _audioop is not None:
+    if _audioop is not None and sys.byteorder == "little":
         return _audioop.rms(frame[:n_bytes], SAMPLE_WIDTH) / 32768.0
     a = array.array("h")
     a.frombytes(frame[:n_bytes])
-    # sum of squares in integer space, then normalize: avoids float overflow
-    # concerns and is exact for s16 inputs.
+    if sys.byteorder != "little":  # pragma: no cover — targets are LE
+        a.byteswap()
+    # sum of squares in integer space, then integer sqrt to match audioop.rms
+    # truncation across Python 3.11/3.12 and 3.13+ uniformly.
     ss = 0
     for s in a:
         ss += s * s
-    return math.sqrt(ss / len(a)) / 32768.0
+    return math.isqrt(ss // len(a)) / 32768.0
 
 
 @dataclass(frozen=True, slots=True)

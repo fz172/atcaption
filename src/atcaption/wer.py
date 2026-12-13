@@ -19,8 +19,10 @@ splitting, then Levenshtein distance over the token lists. Corpus WER is
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 
 try:  # normal import (dev checkout / installed shared subset)
     from atcaption.normalize import normalize_atc, normalize_transcript
@@ -34,14 +36,19 @@ except ImportError:  # pragma: no cover — file-based fallback (Pi prod, §12.4
         is not installed; sibling imports must resolve against this file's
         own location instead.
         """
+        existing = sys.modules.get("atcaption_shared_normalize")
+        if existing is not None:
+            return existing
+
         import importlib.util
         from pathlib import Path
 
         path = Path(__file__).resolve().parent / "normalize.py"
-        spec = importlib.util.spec_from_file_location("_atcaption_wer_normalize", path)
+        spec = importlib.util.spec_from_file_location("atcaption_shared_normalize", path)
         if spec is None or spec.loader is None:
-            raise
+            raise ImportError(f"cannot load sibling normalize.py from {path}")
         mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
         spec.loader.exec_module(mod)
         return mod
 
@@ -68,6 +75,12 @@ __all__ = [
 # pre-normalization baselines in benchmarks/*/baselines/ were scored with it
 # OFF; scripts/rescore_pred.py reproduces either methodology over a pred CSV.
 _ATC_NORMALIZATION = True
+_ATC_NORM_OVERRIDE: ContextVar[bool | None] = ContextVar("_atc_norm_override", default=None)
+
+
+def _atc_norm_enabled() -> bool:
+    override = _ATC_NORM_OVERRIDE.get()
+    return _ATC_NORMALIZATION if override is None else override
 
 
 def set_atc_normalization(enabled: bool) -> None:
@@ -78,13 +91,12 @@ def set_atc_normalization(enabled: bool) -> None:
 
 @contextmanager
 def atc_normalization(enabled: bool) -> Iterator[None]:
-    """Context-managed :func:`set_atc_normalization` (restores the previous state)."""
-    previous = _ATC_NORMALIZATION
-    set_atc_normalization(enabled)
+    """Context-managed ATC-domain harmonization override (thread/async safe)."""
+    token = _ATC_NORM_OVERRIDE.set(bool(enabled))
     try:
         yield
     finally:
-        set_atc_normalization(previous)
+        _ATC_NORM_OVERRIDE.reset(token)
 
 
 _DIGIT_COMMA_RE = re.compile(r"(?<=\d),(?=\d)")
@@ -96,7 +108,6 @@ _WORD_ALIASES = {
     "juliett": "juliet",
     "alfa": "alpha",
     "niner": "nine",
-    "xray": "xray",
     "x-ray": "xray",
     "run-up": "runup",
     "san martín": "san martin",
@@ -179,7 +190,7 @@ def normalize_text_common(text: str) -> str:
     # ATC domain harmonization (spoken numbers -> digits, known mishearings).
     # Applied inside the shared scorer path, so reference and hypothesis both
     # get it: format differences vanish, genuine recognition errors remain.
-    if _ATC_NORMALIZATION:
+    if _atc_norm_enabled():
         s = normalize_atc(s)
     return s
 

@@ -332,3 +332,58 @@ def test_keep_alive_reuses_connection_and_recovers_from_stale_close():
         srv.shutdown()
         srv.server_close()
         t.join(timeout=2)
+
+
+def test_wav_header_matches_stdlib_wave_and_hotword_cache(fake_server):
+    from atcaption_daemon.stt.server_backend import _pcm_to_wav
+
+    raw = pcm(0.1)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(raw)
+    assert _pcm_to_wav(raw, sample_rate=16000) == buf.getvalue()
+
+    tr = ServerTranscriber(f"http://127.0.0.1:{fake_server.server_address[1]}")
+    hw1 = ("alpha", "bravo")
+    hw2 = ("charlie",)
+    tr.transcribe(raw, hotwords=hw1)
+    assert tr._hw_cache_csv == "alpha,bravo"
+    tr.transcribe(raw, hotwords=hw1)
+    assert tr._hw_cache_ref is hw1
+    tr.transcribe(raw, hotwords=hw2)
+    assert tr._hw_cache_csv == "charlie"
+    tr.close()
+
+
+def test_runtime_stop_closes_transcriber(tmp_path):
+    from atcaption_daemon.hotwords.stack import HotwordStackManager
+    from atcaption_daemon.runtime import DaemonRuntime
+    from atcaption_daemon.settings import SettingsStore
+
+    class FakeSource:
+        diagnostics_hook = None
+        def open(self): pass
+        def frames(self): return iter(())
+        def close(self): pass
+        def describe(self): return "fake"
+
+    class ClosableTranscriber:
+        closed = False
+        def transcribe(self, pcm, *, hotwords=None, hotwords_boost=None):
+            raise AssertionError("not called")
+        def close(self):
+            self.closed = True
+
+    tr = ClosableTranscriber()
+    rt = DaemonRuntime(
+        source=FakeSource(),
+        transcriber=tr,
+        settings_store=SettingsStore(tmp_path / "settings.json"),
+        stack_manager=HotwordStackManager(load_index=False),
+    )
+    rt.start()
+    rt.stop()
+    assert tr.closed is True

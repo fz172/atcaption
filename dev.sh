@@ -6,9 +6,9 @@
 #   ./dev.sh --no-ui         daemon only — headless pipeline iteration
 #
 # One session, sane defaults, clean shutdown: the daemon replays the shortest
-# committed ATC asset (2.1 s gated, WER 0.0 — "42, climb and maintain 15,000.")
-# at real-time pace and serves the §7.1 IPC contract on a per-user dev socket;
-# the Flutter UI is pointed at that socket via
+# committed ATC asset (3.7 s total / 2.6 s gated, WER 0.0 — "42, climb and
+# maintain 15,000.") at real-time pace and serves the §7.1 IPC contract on a
+# per-user dev socket; the Flutter UI is pointed at that socket via
 # --dart-define=ATCAPTION_SOCKET=<path> (the P3.3 IPC client reads this
 # define; harmless until it exists). Ctrl-C or quitting the UI stops both.
 #
@@ -19,10 +19,11 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ORIG_PWD="$PWD"
 
-# Sane default replay material: shortest committed asset (tests/assets/atc),
+# Sane default replay material: staged smoke fixture (frontend/fixtures),
 # deterministic golden decode — a fresh checkout needs nothing else.
-DEFAULT_WAV="frontend/daemon/tests/assets/atc/12_Citation_Bravo_landing_St_Louis_10_25_0019.wav"
+DEFAULT_WAV="frontend/fixtures/atc_smoke.wav"
 
 usage() {
   cat <<EOF
@@ -34,10 +35,12 @@ session; both shut down together (Ctrl-C, or quit the UI).
 Usage: ./dev.sh [options]
 
 Options:
-  --wav <path>      WAV to replay (default: the committed 2.1 s asset)
+  --wav <path>      WAV to replay (default: frontend/fixtures/atc_smoke.wav, 3.7 s / 2.6 s gated)
   --pacing <x>      replay pace: 1.0 = real time (default), 0 = as fast as possible
   --socket <path>   IPC socket (default: \$TMPDIR/atcaption-dev/daemon.sock)
   --device <id>     flutter device id (default: macos)
+  --stay-alive      keep the daemon and socket open after replay finishes (auto-enabled with UI)
+  --loop            repeat WAV replay continuously until stopped
   --no-ui           daemon only — headless pipeline iteration/verification
   --skip-doctor     skip the 'atcaption doctor --quick' preflight
   -h, --help        show this help
@@ -49,18 +52,30 @@ EOF
 }
 
 WAV="$DEFAULT_WAV"
+WAV_IS_DEFAULT=1
 PACING="1.0"
 DEVICE="macos"
 WITH_UI=1
+STAY_ALIVE=0
+LOOP=0
 SKIP_DOCTOR=0
 SOCKET=""
 
+need_val() {
+  if [[ $1 -lt 2 || -z "${2:-}" ]]; then
+    echo "dev.sh: $3 needs a value" >&2
+    exit 2
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --wav)         WAV="${2:?--wav needs a path}"; shift 2 ;;
-    --pacing)      PACING="${2:?--pacing needs a number}"; shift 2 ;;
-    --socket)      SOCKET="${2:?--socket needs a path}"; shift 2 ;;
-    --device)      DEVICE="${2:?--device needs an id}"; shift 2 ;;
+    --wav)         need_val $# "${2:-}" "$1"; WAV="$2"; WAV_IS_DEFAULT=0; shift 2 ;;
+    --pacing)      need_val $# "${2:-}" "$1"; PACING="$2"; shift 2 ;;
+    --socket)      need_val $# "${2:-}" "$1"; SOCKET="$2"; shift 2 ;;
+    --device)      need_val $# "${2:-}" "$1"; DEVICE="$2"; shift 2 ;;
+    --stay-alive)  STAY_ALIVE=1; shift ;;
+    --loop)        LOOP=1; shift ;;
     --no-ui)       WITH_UI=0; shift ;;
     --skip-doctor) SKIP_DOCTOR=1; shift ;;
     -h|--help)     usage; exit 0 ;;
@@ -71,11 +86,23 @@ done
 # --- paths ---------------------------------------------------------------------
 TMPD="${TMPDIR:-/tmp}"; TMPD="${TMPD%/}"
 [[ -n "$SOCKET" ]] || SOCKET="$TMPD/atcaption-dev/daemon.sock"
+[[ "$SOCKET" = /* ]] || SOCKET="$ORIG_PWD/$SOCKET"
 SOCKET_DIR="$(dirname "$SOCKET")"
 DAEMON_LOG="$SOCKET_DIR/daemon.log"
 
-WAV_PATH="$WAV"
-[[ "$WAV" = /* ]] || WAV_PATH="$REPO_ROOT/$WAV"
+if [[ "$WAV_IS_DEFAULT" == 1 || "$WAV" = /* ]]; then
+  if [[ "$WAV" = /* ]]; then
+    WAV_PATH="$WAV"
+  else
+    WAV_PATH="$REPO_ROOT/$WAV"
+  fi
+elif [[ -f "$ORIG_PWD/$WAV" ]]; then
+  WAV_PATH="$ORIG_PWD/$WAV"
+elif [[ -f "$REPO_ROOT/$WAV" ]]; then
+  WAV_PATH="$REPO_ROOT/$WAV"
+else
+  WAV_PATH="$ORIG_PWD/$WAV"
+fi
 if [[ ! -f "$WAV_PATH" ]]; then
   echo "dev.sh: WAV not found: $WAV_PATH" >&2
   exit 2
@@ -93,7 +120,7 @@ fi
 
 if [[ "$SKIP_DOCTOR" == 0 ]]; then
   echo "==> preflight: atcaption doctor --quick"
-  if ! uv run --project "$REPO_ROOT/frontend/daemon" atcaption-doctor --quick; then
+  if ! uv run --project "$REPO_ROOT/frontend/daemon" atcaption-doctor --quick --socket "$SOCKET"; then
     echo "dev.sh: doctor reports failures — fix them above (or pass --skip-doctor to bypass)" >&2
     exit 1
   fi
@@ -101,29 +128,40 @@ fi
 
 # --- daemon (background; its output goes to the log, the terminal stays for the UI) ---
 mkdir -p "$SOCKET_DIR"
-rm -f "$SOCKET" "$DAEMON_LOG"
+rm -f "$DAEMON_LOG"
 
+DAEMON_ARGS=(--source "file:$WAV_PATH" --pacing "$PACING" --socket "$SOCKET")
+if [[ "$LOOP" == 1 ]]; then
+  DAEMON_ARGS+=(--loop)
+elif [[ "$WITH_UI" == 1 || "$STAY_ALIVE" == 1 ]]; then
+  DAEMON_ARGS+=(--stay-alive)
+fi
+
+OWNED_SOCKET=0
 echo "==> daemon: replay '$WAV_PATH' at pacing ${PACING}x → socket $SOCKET"
 echo "    daemon log: $DAEMON_LOG"
-uv run --project "$REPO_ROOT/frontend/daemon" atcaption-daemon \
-  --source "file:$WAV_PATH" --pacing "$PACING" --socket "$SOCKET" \
+set -m
+uv run --project "$REPO_ROOT/frontend/daemon" atcaption-daemon "${DAEMON_ARGS[@]}" \
   >>"$DAEMON_LOG" 2>&1 &
 DAEMON_PID=$!
+set +m
 
 cleanup() {
   rc=$?
   trap - EXIT INT TERM
   if [[ -n "${DAEMON_PID:-}" ]] && kill -0 "$DAEMON_PID" 2>/dev/null; then
     echo "==> stopping daemon (pid $DAEMON_PID)"
-    kill -TERM "$DAEMON_PID" 2>/dev/null || true
+    kill -TERM -- "-$DAEMON_PID" 2>/dev/null || kill -TERM "$DAEMON_PID" 2>/dev/null || true
     i=0
     while kill -0 "$DAEMON_PID" 2>/dev/null && [[ $i -lt 20 ]]; do
       sleep 0.5
       i=$((i + 1))
     done
-    kill -KILL "$DAEMON_PID" 2>/dev/null || true
+    kill -KILL -- "-$DAEMON_PID" 2>/dev/null || kill -KILL "$DAEMON_PID" 2>/dev/null || true
   fi
-  rm -f "$SOCKET"
+  if [[ "${OWNED_SOCKET:-0}" == 1 ]]; then
+    rm -f "$SOCKET"
+  fi
   exit "$rc"
 }
 trap cleanup EXIT INT TERM
@@ -144,6 +182,7 @@ while [[ ! -S "$SOCKET" ]]; do
   fi
   sleep 0.2
 done
+OWNED_SOCKET=1
 echo "==> daemon ready: $SOCKET"
 
 # --- UI (foreground: hot reload needs the TTY) --------------------------------------

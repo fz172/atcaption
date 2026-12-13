@@ -390,3 +390,14 @@ def test_harness_real_model_over_committed_assets(tmp_path: Path):
         del remaining[match]
         assert f.latency_ms is not None and f.latency_ms >= 0
     assert not remaining
+
+
+def test_harness_rejects_nonfinite_pacing_and_pads(tmp_path: Path):
+    from atcaption_daemon.harness import HarnessError, parse_pacing
+
+    for bad in ("nan", "inf", "-inf"):
+        with pytest.raises(HarnessError):
+            parse_pacing(bad)
+    wav = speech_wav(tmp_path / "a.wav")
+    assert main([str(wav), "--pad-sec", "nan"]) == 2
+    assert main([str(wav), "--gap-sec", "inf"]) == 2

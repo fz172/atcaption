@@ -199,3 +199,22 @@ def test_wav_16k_fast_path_matches_general_decode_byte_for_byte(tmp_path):
     assert rate == 16000 and sw == 2
     a = array.array("h", decoded)
     assert fast == a.tobytes()
+
+
+def test_streaming_concatenation_matches_odd_boundaries_and_loops(tmp_path):
+    # Odd sample counts across files must pack seamlessly into 960-byte frames.
+    s1 = sine_samples(0.05) + [123, -456]  # non-multiple of FRAME_SAMPLES
+    s2 = sine_samples(0.05) + [789]
+    p1 = write_test_wav(tmp_path / "p1.wav", s1)
+    p2 = write_test_wav(tmp_path / "p2.wav", s2)
+
+    frames = collect_frames(FileReplaySource([p1, p2], pacing=None))
+    assert all(len(f) == FRAME_BYTES for f in frames[:-1])
+    assert pcm_to_samples(b"".join(frames)) == s1 + s2
+
+    # loop=True repeats continuously until stopped
+    loop_src = FileReplaySource([p1], pacing=None, loop=True, loop_gap_s=0.0)
+    it = loop_src.frames()
+    chunk = b"".join(next(it) for _ in range(10))
+    loop_src.close()
+    assert len(chunk) >= len(s1) * 2 * 2
