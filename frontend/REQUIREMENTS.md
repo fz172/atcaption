@@ -2,9 +2,9 @@
 
 **Project:** ATCaption — Cockpit Live ATC Radio Transcriber
 **Scope:** Production frontend running on the Raspberry Pi 5 (Flutter UI + local STT service integration)
-**Status:** Draft v6 — all decisions resolved 2026-12-11 (see §14); flutter-pi runtime adopted; CrispASR server mode verified as the warm-model residency mechanism (Q11); dev-machine emulation + one-command Pi deployment specified; detailed implementation task list added (§15); ready for build kickoff
+**Status:** Draft v7 — all decisions resolved (2026-12-11, P3 UI/IA refinements 2026-12-13; see §14); flutter-pi runtime adopted; CrispASR server mode verified as the warm-model residency mechanism (Q11); dev-machine emulation + one-command Pi deployment specified; detailed implementation task list added (§15); P0–P2 complete, ready for P3 UI build
 **Related Docs:** [../PRD.md](../PRD.md) | [README.md](README.md) | UI mock: [ui/sample_code.dart](ui/sample_code.dart)
-**Last Updated:** 2026-12-12
+**Last Updated:** 2026-12-13
 
 ---
 
@@ -91,11 +91,18 @@ Two layers (mirrors PRD §2.3 MVP):
 
 1. **Upstream (daemon):** transcripts pass through the deterministic post-normalizer
    (digits: `270`, `29.92`, `135.15`) and the degeneration guard before reaching the UI.
-2. **In-UI (Flutter):** regex highlighting of high-priority tokens, per the mock's
-   `_buildRichTranscriptText`:
+2. **In-UI (Flutter):** regex highlighting of high-priority tokens, ported from the mock's
+   `_buildRichTranscriptText` (with an explicit guard when the ownship callsign is
+   empty so the regex never matches empty strings):
    - Ownship callsign / tail number → alert accent color (amber / night-red).
    - `Runway 32L`, `heading 210`, `squawk 4521`, `altimeter 30.12`,
      frequencies (`127.15`), altitudes (`5,500` / `6500`) → primary accent (sky blue / night-red).
+   - **Card & badge ownship matching:** the UI trusts the daemon's `is_ownship` flag
+     (which already matches spoken NATO phonetic callsigns) in addition to literal
+     ownship substring matches.
+   - **Partial streaming readiness:** the UI implements `transcript.partial` / `LIVE STREAM`
+     in-place card updates even though the daemon currently emits `transcript.final` only
+     (ready without UI changes when streaming partials are added).
 
 ### 3.3 Visual design tokens (from mock — keep)
 
@@ -119,8 +126,11 @@ accents — is reserved for a future milestone; out of scope per §4.)
 
 - All touch targets ≥ 48 px; primary controls oversized for gloved, turbulent-cockpit use.
 - High contrast (500+ nit display assumed, PRD §3.4); font size user-adjustable up to 34 pt.
-- No text input required for normal operation (airport-code entry is the one exception;
-  on-screen keyboard acceptable there).
+- No text input required for normal operation (airport-code and ownship-callsign entry
+  are the exceptions). Because `flutter-pi` renders directly via DRM/KMS with no OS
+  virtual keyboard, P3 includes a **lightweight in-app QWERTY keyboard** (uppercase touch
+  keypad, glove-friendly, 5"–7" landscape-aware) for touch entry while still accepting
+  physical keyboard input on macOS.
 - UI must remain responsive (no jank) while partial transcripts stream in.
 
 ### 3.5 Constrained landscape layout (5–7 inch) — hard requirement
@@ -153,15 +163,43 @@ milestone; auto-scroll remains as default feed behavior without a user-facing to
 
 | # | Setting | Control | Default / Range | Notes |
 | --- | --- | --- | --- | --- |
-| 1 | **Transcript font size** | Slider | 24 pt default; 18–34 pt, 8 steps (mock) | Applied live to the feed |
-| 2 | **Current location** | Text input: airport identifier (ICAO, e.g. `KPAO`, `SQL`) | none | **GPS HAT planned** (NMEA over UART): a valid GPS fix is authoritative; manual airport code is the fallback for aircraft without GPS (decided 2026-12-11). Drives the airport hotword overlay (§8). Validated against the airport index; invalid codes rejected with inline error |
+| 1 | **Transcript font size** | Slider | **24 pt default; 18–34 pt, 8 steps (2 pt increments)** | Applied live to the feed on drag; persisted to the daemon via `set_font_size` on release (P3.9 aligns daemon `DEFAULT_FONT_SIZE` from `16` [range `10–48`] to `24` [range `18–34`]) |
+| 2 | **Current location** | Touch field + **in-app QWERTY keyboard** (plus hardware keyboard on macOS): ICAO ident (e.g. `KPAO`, `SQL`) | none | **GPS HAT planned** (NMEA over UART): a valid GPS fix is authoritative; manual airport code is the fallback for aircraft without GPS (decided 2026-12-11). Drives the airport hotword overlay (§8). Validated against the airport index; invalid codes rejected with inline error from `ack.error` (modal stays open for immediate correction) |
 | 3 | **Airport hotword radius** | Slider or numeric input | **50 nm default; range 20–100 nm (decided 2026-12-11** — daemon settings store clamps; the shared contract decoder only range-checks `> 0`**)** | Radius for selecting nearby airports into the hotword overlay (§8). Note: existing `find_airports.py` takes km/statute-mi — nm support to be added or converted (1 nm = 1.852 km) |
 | 4 | **Save audio/transcript for diagnosis** | Toggle | **Off** | When on, daemon writes audio segments + transcripts per §9. Off by default (SD wear + privacy) |
-| 5 | **Ownship callsign** | Text input (mock) | e.g. `N532SL` | Drives ownship highlighting/badges and a boosted hotword; confirmed in scope |
-| 6 | **Gate squelch (threshold)** | Slider | Default tuned during hardware calibration; range fixed at implementation | User-adjustable silence-gate threshold (§6.3) — raises the bar for "is this speech?" when engine noise would otherwise keep the gate open. Nice-to-have: a "calibrate" action that samples ~5 s of ambient noise and sets the threshold above it |
+| 5 | **Ownship callsign** | Touch field + **in-app QWERTY keyboard** (plus hardware keyboard on macOS) | e.g. `N532SL` | Drives ownship highlighting/badges and a boosted hotword; confirmed in scope; daemon validation errors from `ack.error` shown inline |
+| 6 | **Gate squelch (threshold)** | **Log / dBFS-mapped slider** | **Default `0.02` (≈ `-34 dBFS`); UI range `-54 dBFS` to `-12 dBFS` (`~0.002–0.251` RMS)** | User-adjustable silence-gate threshold (§6.3) — raises the bar for "is this speech?" when engine noise would otherwise keep the gate open. Log/dBFS mapping prevents typical cockpit thresholds from compressing into the bottom 10% of the track; displays both dBFS and linear RMS. **The ~5 s ambient "Calibrate" action is deferred to P6.2** (hardware calibration) |
 
 **Out of scope this milestone** (present in the mock, deliberately excluded): display
 dimmer, night/NVG red-accent mode, auto-scroll toggle.
+
+### Settings Information Architecture (updated 2026-12-13)
+
+The Settings modal/sheet is organized into two glove-friendly (≥ 48 px) tabs/sub-pages
+so operational controls stay scannable and diagnostics have a dedicated home (superseding
+the earlier standalone "diagnostics corner" placement; amends **B9**):
+
+1. **Cockpit** tab — hosts the six operational settings above in scrollable groups sized
+   for 5"–7" landscape viewports:
+   - *Display & Callsign:* Transcript font size slider (`18–34 pt`), Ownship callsign.
+   - *Location & Hotwords:* Current location (ICAO ident + active source badge), Airport
+     hotword radius (`20–100 nm`).
+   - *Audio & Logging:* Gate squelch threshold (`-54` to `-12 dBFS`), Save audio/transcript
+     for diagnosis toggle.
+2. **Diagnostics** sub-page/tab — system health, sensor status, and log visibility:
+   - *System & Connection:* Daemon version (`state.version`: git sha + model version),
+     IPC connection state (`Connected` / `Reconnecting…` / `Offline`) + socket path, RX
+     pipeline state + detail.
+   - *Sensors & Audio:* Active location & location source (`GPS` vs. `MANUAL` vs. `NONE`),
+     audio input device (`state.settings.audio_device`, read-only in P3; interactive ALSA
+     card picker activates in P5/P6 when Pi hardware and device-list/set IPC land),
+     diagnostic recording status (`ON`/`OFF`), and transcript buffer count (`N / 200`).
+   - *Event Log:* Recent `diagnostics` events (newest first, color-coded `info` / `warn` /
+     `error`).
+
+Daemon disconnects and `status: error` still surface immediately on the main cockpit
+screen via a transient recovery banner with a one-tap shortcut straight to **Settings →
+Diagnostics**.
 
 **Behavior requirements:**
 - Changes to font size apply instantly to the feed (persisted in the unified daemon settings store per B1 / §7.2).
@@ -303,8 +341,13 @@ Transport: **Unix domain socket**, newline-delimited JSON (simplest; gRPC option
 | `set_squelch` | `{threshold}` | Adjust the silence-gate threshold (§6.3) |
 | `set_callsign` | `{tail}` | Update ownship highlight rules |
 | `set_logging` | `{enabled}` | Start/stop diagnostic capture (§9) |
+| `set_font_size` | `{pt}` | Persist transcript font size in daemon settings store (B1; `pt` int > 0, daemon clamps `18–34`; planned in P3.9) |
 | `pause` / `resume` | — | Stop/resume capture **and** inference (pause-everything, §3.1) |
 | `get_state` | — | Snapshot for UI reconnect (current settings, recent messages buffer) |
+
+**UI startup & macOS dev notes:**
+- **Socket & mock modes (P3.1 / P3.3):** by default the Flutter UI connects to the real daemon Unix socket (`--dart-define=ATCAPTION_SOCKET=<path>`, falling back to `XDG_RUNTIME_DIR/atcaption/daemon.sock` or `/tmp/atcaption-$USER/daemon.sock` to match `launch.py`). Pass `--dart-define=ATCAPTION_MOCK=true` to run against the standalone simulated backend for UI-only dev.
+- **macOS App Sandbox:** disable `com.apple.security.app-sandbox` (`false`) in `frontend/app/macos/Runner/{DebugProfile,Release}.entitlements` (macOS is dev-only) so `dart:io` `AF_UNIX` sockets can connect to `$TMPDIR`/`/tmp` daemon sockets.
 
 ### 7.2 Shared settings store
 Daemon owns a single unified settings file (atomic JSON, e.g. `/var/lib/atcaption/settings.json` or XDG config
@@ -312,8 +355,9 @@ path) holding: location, radius, callsign, squelch threshold, logging toggle, au
 device, and font size (per **B1**, §14 Q12). The UI reads settings via `get_state`
 and does not maintain a separate `shared_preferences` or local settings file
 (`shared_preferences` is a native plugin unsupported by flutter-pi, §2 plugin
-policy; persisting UI font-size slider changes back to the daemon will add a
-`set_font_size` command in P3). Writes are atomic; the app must tolerate power
+policy; persisting UI font-size slider changes back to the daemon adds
+`set_font_size` in P3.9 and aligns daemon `DEFAULT_FONT_SIZE` from `16` [`10–48`]
+to `24` [`18–34`] to match §4 #1). Writes are atomic; the app must tolerate power
 loss between writes.
 
 ### 7.3 Audio source abstraction (enables full-pipeline emulation)
@@ -363,8 +407,9 @@ and the regression harness possible without touching pipeline code.
   2. `config/aircraft_airlines_hotwords.txt` (~90 types + US airline callsigns),
   3. generated airport overlay,
   4. ownship callsign (added as a boosted hotword — confirm, PRD §2.2).
-- **Location display:** header shows the active tail + monitored radio; optionally the
-  active airport/location source (GPS vs. manual) in a diagnostics corner — decide later.
+- **Location display:** header shows the active tail + monitored radio; active
+  airport and location source (`GPS` vs. `MANUAL` vs. `NONE`) appear in **Settings →
+  Diagnostics** (and inline on the Location row in **Settings → Cockpit**).
 
 ---
 
@@ -498,7 +543,7 @@ One release tarball / `dist/` directory containing everything the Pi needs:
 
 - Dev machine: `./deploy/push.sh` (or `make deploy`) = build staging artifact →
   rsync to the Pi → ssh `install.sh`.
-- Version string (git sha + model version) is shown in the UI diagnostics corner and
+- Version string (git sha + model version) is shown in **Settings → Diagnostics** and
   in `doctor` output, so field devices are always identifiable.
 
 ### 12.4 Packaging risks to verify early
@@ -545,8 +590,9 @@ One release tarball / `dist/` directory containing everything the Pi needs:
 | **Q9** | **Dev-machine emulation:** how much of the pipeline runs off-Pi? | ✅ **RESOLVED (added 2026-12-11)** — entire pipeline except physical audio input; pluggable `AudioSource` (§7.3) + file-replay harness with real-time pacing (§11) |
 | **Q10** | **Deployment ergonomics:** how does everything reach the Pi? | ✅ **RESOLVED (added 2026-12-11)** — single staged artifact + idempotent `install.sh` with doctor + smoke test (§12) |
 | **Q11** | **Warm-model integration:** the current CrispASR backend re-loads the model per clip (subprocess CLI). Which residency approach closes the §6.1 gap? | ✅ **RESOLVED (verified 2026-12-11)** — **CrispASR server mode** (`crispasr --server`, supervised child process; POST `/inference` per gated clip with per-request `hotwords`/`hotwords_boost`/`beam_size=1`). Verified live with vendored v0.8.58 binary + v7 model: model loads once, no reload between requests (0.085→0.068→0.066 s per 5.8 s clip on M5 Pro). C ABI integration, page-cache-warm reload, and engine revisit all ruled out as unnecessary. Note: an earlier "no server mode" finding was wrong (truncated `--help` view); upstream docs (`docs/server.md`) + server source confirm per-request hotwords |
-| **Q12** | **Build-time decisions B1–B9** (§15): settings-store ownership, ownship hotword, ALSA mechanism, guard scope, nm support, boost default, pause-vs-in-flight, message ids/buffer, device-picker placement | ✅ **RESOLVED (adopted as proposed, 2026-12-11; override anytime)** — B1 unified settings store (daemon owns one JSON incl. font size; UI reads via `get_state`) · B2 ownship callsign = boosted hotword layer 4 · B3 `AlsaLiveSource` via `arecord` subprocess (stdlib-only; `sounddevice` fallback only if gap handling demands) · B4 degeneration guard on partials **and** finals, post-normalize on finals · B5 explicit nm path in daemon code (km/mi interfaces of `find_airports.py` untouched) · B6 `hotwords_boost` inherits the E16-validated batch value, re-validated via harness regression · B7 pause lets an in-flight `/inference` finish (seconds), then stops; pre-pause audio not lost · B8 message ids = uuid4 hex; `get_state` buffer N = 50 · B9 ALSA device picker lives in the diagnostics corner, not the six-setting sheet |
+| **Q12** | **Build-time decisions B1–B9** (§15): settings-store ownership, ownship hotword, ALSA mechanism, guard scope, nm support, boost default, pause-vs-in-flight, message ids/buffer, device-picker placement | ✅ **RESOLVED (adopted as proposed, 2026-12-11; B9 amended 2026-12-13 per Q14)** — B1 unified settings store (daemon owns one JSON incl. font size; UI reads via `get_state`) · B2 ownship callsign = boosted hotword layer 4 · B3 `AlsaLiveSource` via `arecord` subprocess (stdlib-only; `sounddevice` fallback only if gap handling demands) · B4 degeneration guard on partials **and** finals, post-normalize on finals · B5 explicit nm path in daemon code (km/mi interfaces of `find_airports.py` untouched) · B6 `hotwords_boost` inherits the E16-validated batch value, re-validated via harness regression · B7 pause lets an in-flight `/inference` finish (seconds), then stops; pre-pause audio not lost · B8 message ids = uuid4 hex; `get_state` buffer N = 50 · B9 ALSA device picker & system diagnostics live in **Settings → Diagnostics** (amending the earlier standalone diagnostics corner) |
 | **Q13** | **B10 — daemon ↔ shared-package dependency strategy:** the daemon reuses `post_normalize_transcript` / `guard_transcript` / `atcaption.airports`, but the root `atcaption` distribution carries heavy ML deps (torch, transformers) that must never reach the Pi daemon venv (§12.4) | ✅ **RESOLVED (implemented in P0, 2026-12-11)** — the reused modules are **pure stdlib** (verified: `re`/`wave`/`csv`/`math` only; package backends are lazily imported by design). The `atcaption-daemon` package therefore declares **zero install dependencies** and loads the shared modules at runtime via `atcaption_daemon.shared`: normal `import atcaption.*` in the dev checkout, file-based fallback via `--atcaption-src`/`ATCAPTION_SRC` in production (install.sh places the light subset; Pi venv never installs the root distribution). Splitting the root package into a light base + `[ml]` extra is a worthwhile follow-up refactor, **not** required for this milestone |
+| **Q14** | **P3 UI design & IA refinements:** touch keyboard on `flutter-pi`, squelch slider scale + Calibrate timing, Settings/Diagnostics IA, daemon font-size default mismatch, macOS dev sandbox, mock vs. socket startup, and empty-callsign/NATO ownship matching | ✅ **RESOLVED (2026-12-13)** — (1) Include a **lightweight in-app QWERTY keyboard** in P3.8 for ICAO & callsign touch entry on `flutter-pi` (hardware keyboard still works on macOS); (2) map the squelch slider on a **log / dBFS scale** (`-54` to `-12 dBFS`, `~0.002–0.251` RMS) and **defer the ~5 s ambient "Calibrate" action to P6.2**; (3) redesign the Settings modal IA into **Cockpit** (6 settings) and **Diagnostics** (version, IPC state/socket, RX detail, location + GPS/MANUAL source, read-only `audio_device` until P5/P6, logging/buffer stats, event log) sub-pages, amending B9; (4) align daemon `DEFAULT_FONT_SIZE = 24` (`18–34`) in P3.9 when adding `set_font_size`; (5) disable macOS App Sandbox in dev entitlements for `AF_UNIX` IPC; (6) connect to the real daemon socket by default, with `--dart-define=ATCAPTION_MOCK=true` for standalone UI dev; (7) guard empty callsigns in the highlight regex and trust daemon `is_ownship` for NATO phonetic matches |
 
 ---
 
@@ -700,16 +746,16 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 
 | ID | Task | Ref | Done when |
 | --- | --- | --- | --- |
-| P3.1 | **Project scaffold:** pinned SDK (P0.1); **landscape-locked**; **zero native plugins** (IPC via `dart:io` Unix sockets only); mock/stub backend for UI-only development | §13.1, §2, §3.5 | `flutter run -d macos` shows the kiosk shell; `flutterpi_tool build --release` produces an ARM64 bundle |
+| P3.1 | **Project scaffold:** pinned SDK (P0.1); **landscape-locked**; **zero native plugins** (IPC via `dart:io` Unix sockets only); macOS App Sandbox disabled in dev entitlements for `AF_UNIX` IPC; real-socket default with `--dart-define=ATCAPTION_MOCK=true` standalone UI dev mode | §13.1, §2, §3.5 | `flutter run -d macos` shows the kiosk shell; `flutterpi_tool build --release` produces an ARM64 bundle |
 | P3.2 | **Theme + design tokens:** exact mock palette (§3.3), Roboto, dark-only; night/NVG accents excluded (out of scope) | §3.3 | Token file matches mock values 1:1 |
-| P3.3 | **IPC client:** Dart AF_UNIX JSONL client per P0.3 contract; auto-reconnect with backoff; `get_state` on every (re)connect to restore transcript buffer — **the `dev.sh` launcher (P2.5) already passes the daemon socket as `--dart-define=ATCAPTION_SOCKET=<path>`; the client should read that define and fall back to the daemon's default socket path when absent** | §7.1, §10 | Killing + restarting the daemon recovers the UI with no user action |
+| P3.3 | **IPC client:** Dart AF_UNIX JSONL client per P0.3 contract; auto-reconnect with backoff; `get_state` on every (re)connect to restore transcript buffer — **reads `--dart-define=ATCAPTION_SOCKET` (passed by `dev.sh`) and falls back to `XDG_RUNTIME_DIR/atcaption/daemon.sock` or `/tmp/atcaption-$USER/daemon.sock` when absent** | §7.1, §10 | Killing + restarting the daemon recovers the UI with no user action |
 | P3.4 | **Cockpit screen chrome:** header (identity + logo placeholder, `TAIL: … • COM1 MONITOR`, RX LIVE/PAUSED badge, recording indicator, settings button; 68 px) + bottom bar (oversized PAUSE/UNPAUSE, LATEST; 84 px) | §3.1 | Pixel-faithful to mock at 1280×800 |
 | P3.5 | **Transcript feed:** chronological cards, auto-scroll-to-newest with free scrollback, `LIVE STREAM` indicator with in-place partial updates, message list capped ~200 in memory, smooth under partial cadence (≥ 30 fps) | §3.1, §10 | Production-cadence partial streaming shows no jank; cap/eviction verified in a long session |
-| P3.6 | **Message card + entity highlighting:** UTC `HH:MM:SSZ` monospace, ownship badge, port the mock's `_buildRichTranscriptText` regexes (callsign → amber; runway/heading/squawk/altimeter/frequencies/altitudes → sky) | §3.2, §3.1 | Fixture transcript renders with mock-identical highlighting |
+| P3.6 | **Message card + entity highlighting:** UTC `HH:MM:SSZ` monospace, ownship badge (trusting daemon `is_ownship` for NATO phonetic matches + literal matches), port the mock's `_buildRichTranscriptText` regexes with an empty-callsign guard (callsign → amber; runway/heading/squawk/altimeter/frequencies/altitudes → sky) | §3.2, §3.1 | Fixture transcript renders with mock-identical highlighting |
 | P3.7 | **Responsive landscape layout:** compact mode when `MediaQuery` height < ~500 px; header/footer compaction; scrollable settings sheet; ≥ 48 px touch targets at 800×480; **no DPR 1.0 assumption** — verify with flutter-pi pixel-ratio override (issue #495 fix) at DPR ≈ 2.24 | §3.5 | Layout verified at 800×480 and 1280×800, both DPRs (emulated on Mac) |
-| P3.8 | **Settings sheet (six settings):** font-size slider (18–34, live apply), location input with airport-index validation + inline error, radius (50 nm default, 20–100), diagnostics toggle (off), ownship callsign, squelch slider (+ calibrate action if B-note says in scope); all propagate via IPC | §4 | Each setting round-trips: UI → daemon → persistence → reboot restore |
-| P3.9 | **Unified settings persistence (B1):** font size stored in the daemon's atomic `settings.json` (never `shared_preferences`), adding `set_font_size` to the IPC contract; UI reads via `get_state` | §7.2, §2 | Survives restart and abrupt power loss |
-| P3.10 | **Status/error surfacing:** `status` events drive RX badge + error detail; daemon-crash recovery UX; version string in diagnostics corner | §7.1, §10, §12.3 | Simulated daemon crash → visible recovery state → buffer restored via `get_state` |
+| P3.8 | **Settings sheet (redesigned IA + 6 settings + Diagnostics tab):** **Cockpit** tab — font-size slider (18–34, live apply), location & ownship callsign via **lightweight in-app QWERTY keyboard** (+ hardware keyboard on macOS) with inline `ack.error` validation, radius (50 nm default, 20–100), diagnostics toggle (off), log/dBFS squelch slider (`-54` to `-12 dBFS`; Calibrate deferred to P6.2); **Diagnostics** sub-page/tab — version, IPC state/socket, RX detail, active location + GPS/MANUAL source, read-only `audio_device` (picker in P5/P6), event log; all settings propagate via IPC | §4, Q14 | Each setting round-trips: UI → daemon → persistence → reboot restore; Diagnostics sub-page shows live state & events |
+| P3.9 | **Unified settings persistence (B1):** font size stored in the daemon's atomic `settings.json` (never `shared_preferences`), adding `set_font_size` to the IPC contract (`contract.json`, Python daemon, Dart client) and aligning daemon `DEFAULT_FONT_SIZE = 24` (`18–34`); UI reads via `get_state` | §7.2, §2, Q14 | Survives restart and abrupt power loss |
+| P3.10 | **Status/error surfacing:** `status` events drive RX badge + error detail; daemon-crash recovery banner with one-tap shortcut to **Settings → Diagnostics**; version string & event log in **Settings → Diagnostics** | §7.1, §10, §12.3, Q14 | Simulated daemon crash → visible recovery state → buffer restored via `get_state` |
 
 ### P4 — Mac full-stack integration & baselines
 
@@ -730,7 +776,7 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 | P5.4 | **Staging-artifact builder:** one command on macOS → `dist/` per §12.1 table (model + checksums, crispasr arm64 + `THIRD_PARTY_NOTICES.txt`, daemon, config, ui bundle, fixtures, `install.sh`, `VERSION`) | §12.1 | Artifact builds reproducibly; checksums verified |
 | P5.5 | **`install.sh`:** idempotent (stop → swap → start → verify), OS deps + venv + units + kiosk boot config (autologin, DPMS off), fail-fast checksum verification, `doctor` + smoke test (fixture WAV → transcript event), `--uninstall` (keeps logs/settings) | §12.2 | Freshly imaged SD → one command → working system; re-run upgrades in place; failure leaves no half-installed service |
 | P5.6 | **systemd units:** `atcaption-daemon.service` + `atcaption-ui.service` (`flutter-pi --release`), `Restart=on-failure`, UI ordered after daemon, journald logging | §2, §7, §10 | Both autostart at boot; killing either recovers automatically |
-| P5.7 | **`push.sh` update flow:** build artifact → rsync → ssh `install.sh`; version string visible in UI corner + `doctor` | §12.3 | Field update is one command from the dev machine |
+| P5.7 | **`push.sh` update flow:** build artifact → rsync → ssh `install.sh`; version string visible in **Settings → Diagnostics** + `doctor` | §12.3 | Field update is one command from the dev machine |
 
 ### P6 — Ground tests & hardening (hardware required)
 
@@ -757,7 +803,7 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 | B6 | `hotwords_boost` default | §6.1 | Inherit the value validated by the batch backend/E16 runs; re-validate via P2.3 regression before locking — **re-validated 2026-12-13: `atcaption-harness regress` reproduces all 10 boost-2.0 goldens (corpus WER 0.0180 ≤ bound) → value locked pending Pi hardware re-check (P6)** |
 | B7 | In-flight request when pause hits | Q7, §3.1 | **Let the in-flight `/inference` finish** (seconds at most), then stop; audio captured before pause is not lost; new audio during pause is |
 | B8 | Message id scheme + `get_state` buffer size N | §7.1, §10 | uuid4 hex ids; **N = 50** recent messages in the daemon buffer |
-| B9 | ALSA device picker placement (multiple cards) | §5 | **Diagnostics corner**, not the main settings sheet — keeps §4's six-setting scope intact |
+| B9 | ALSA device picker & system diagnostics placement | §5, §4 | **Settings → Diagnostics** sub-page (amends the 2026-12-11 standalone diagnostics-corner note, per Q14) — keeps **Settings → Cockpit** focused on the six §4 controls; read-only `audio_device` in P3, interactive ALSA picker in P5/P6 |
 | B10 | Daemon ↔ shared-package dependency strategy (torch must never reach the Pi venv) | §7, §12.4 | **Zero install deps** — `atcaption_daemon.shared` loads the pure-stdlib modules at runtime (normal import in dev; `--atcaption-src` file fallback in prod). Implemented in P0; §14 Q13 |
 
 ### Deliverables mapping (§13 → tasks)
