@@ -48,6 +48,7 @@ import logging
 import threading
 import time
 import wave
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -119,7 +120,7 @@ class DiagnosticRecorder:
         self._transcripts_fh: Any = None
         self._events_fh: Any = None
         # Oldest-first ledger of segment files: (path, audio_sec, bytes).
-        self._ledger: list[tuple[Path, float, int]] = []
+        self._ledger: deque[tuple[Path, float, int]] = deque()
         self._ledger_bytes = 0
         self._ledger_sec = 0.0
         self._segments_written = 0
@@ -150,10 +151,14 @@ class DiagnosticRecorder:
             seg_dir = self._root / _SEGMENTS_DIRNAME
             seg_dir.mkdir(parents=True, exist_ok=True)
             self._segments_dir = seg_dir
-            self._transcripts_fh = (self._root / _TRANSCRIPTS_FILENAME).open(
-                "a", encoding="utf-8"
-            )
-            self._events_fh = (self._root / _EVENTS_FILENAME).open("a", encoding="utf-8")
+            t_fh = (self._root / _TRANSCRIPTS_FILENAME).open("a", encoding="utf-8")
+            try:
+                e_fh = (self._root / _EVENTS_FILENAME).open("a", encoding="utf-8")
+            except OSError:
+                t_fh.close()
+                raise
+            self._transcripts_fh = t_fh
+            self._events_fh = e_fh
             self._scan_existing(seg_dir)
             self._started = True
             self._log.info("diagnostic recorder started at %s", self._root)
@@ -219,7 +224,7 @@ class DiagnosticRecorder:
     ) -> None:
         """One transcripts.jsonl line — the exact §9 field set (+correlation)."""
         self._append_jsonl(
-            self._transcripts_fh,
+            "transcripts",
             {
                 "utc_start": utc_start,
                 "text_final": text_final,
@@ -236,7 +241,7 @@ class DiagnosticRecorder:
     def record_event(self, level: str, msg: str, *, event: str = "diagnostics", **extra: Any) -> None:
         """One events.jsonl line (device errors, clipping, restarts, toggles)."""
         self._append_jsonl(
-            self._events_fh,
+            "events",
             {"recorded_at": utc_now_z(), "level": level, "event": event, "msg": msg, **extra},
             event,
         )
@@ -257,11 +262,14 @@ class DiagnosticRecorder:
 
     # -- internals -------------------------------------------------------------------------
 
-    def _append_jsonl(self, fh: Any, doc: dict[str, Any], event: str) -> None:
-        if not self._started or fh is None:
-            return
+    def _append_jsonl(self, stream: str, doc: dict[str, Any], event: str) -> None:
         try:
             with self._lock:
+                if not self._started:
+                    return
+                fh = self._transcripts_fh if stream == "transcripts" else self._events_fh
+                if fh is None:
+                    return
                 fh.write(json.dumps(doc, ensure_ascii=False) + "\n")
                 fh.flush()  # crash-resilient; NOT fsync (SD wear, §9 note)
         except (OSError, ValueError) as exc:
@@ -287,11 +295,13 @@ class DiagnosticRecorder:
         while self._ledger and (
             self._ledger_bytes > self._max_bytes or self._ledger_sec > self._max_audio_sec
         ):
-            path, dur, size = self._ledger.pop(0)
+            path, dur, size = self._ledger[0]
             try:
                 path.unlink(missing_ok=True)
-                self._segments_pruned += 1
             except OSError as exc:
                 self._log.warning("cap prune failed for %s: %s", path.name, exc)
+                break
+            self._ledger.popleft()
+            self._segments_pruned += 1
             self._ledger_bytes -= size
             self._ledger_sec -= dur

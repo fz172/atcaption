@@ -150,7 +150,7 @@ class IpcServer:
         self._listener: socket.socket | None = None
         self._accept_thread: threading.Thread | None = None
         self._clients: dict[int, ClientHandle] = {}
-        self._threads: list[threading.Thread] = []
+        self._client_threads: dict[int, tuple[threading.Thread, threading.Thread]] = {}
         self._next_cid = 0
         self._lock = threading.Lock()  # guards _clients / _next_cid
         self._stopping = threading.Event()
@@ -195,6 +195,8 @@ class IpcServer:
             listener, self._listener = self._listener, None
             clients = list(self._clients.values())
             self._clients.clear()
+            client_threads = list(self._client_threads.values())
+            self._client_threads.clear()
         if listener is not None:
             try:
                 listener.close()
@@ -202,10 +204,12 @@ class IpcServer:
                 pass
         for c in clients:
             c.close()  # unblocks reader recv and retires each writer
-        for t in [self._accept_thread, *self._threads]:
+        threads_to_join: list[threading.Thread | None] = [self._accept_thread]
+        for reader, writer in client_threads:
+            threads_to_join.extend((reader, writer))
+        for t in threads_to_join:
             if t is not None and t.is_alive() and t is not threading.current_thread():
                 t.join(timeout=join_timeout)
-        self._threads.clear()
         self._accept_thread = None
         if self._bound:
             # Clean up our own socket file (a stale file would confuse doctor).
@@ -222,7 +226,7 @@ class IpcServer:
         self.start()
         try:
             while not self._stopping.is_set():
-                threading.Event().wait(0.1)
+                self._stopping.wait(0.1)
             # stop() already joined the threads; wait for the accept thread too.
             if self._accept_thread is not None:
                 self._accept_thread.join(timeout=1.0)
@@ -356,8 +360,7 @@ class IpcServer:
             target=self._write_loop, args=(client,), name=f"ipc-write-{cid}", daemon=True
         )
         with self._lock:
-            self._threads.append(reader)
-            self._threads.append(writer)
+            self._client_threads[cid] = (reader, writer)
         reader.start()
         writer.start()
         self._log.info("client %d connected (%d active)", cid, self.client_count)
@@ -379,6 +382,17 @@ class IpcServer:
                     line, buf = buf.split(b"\n", 1)
                     if not self._handle_line(client, line):
                         return  # oversize line → client retired
+                if len(buf) > self._max_line_bytes:
+                    self._log.warning(
+                        "client %d sent an oversize unterminated frame (%d bytes); disconnecting",
+                        client.cid,
+                        len(buf),
+                    )
+                    self._broadcast_raw(
+                        Diagnostics(level="warn", msg="disconnecting client: frame exceeded size limit")
+                    )
+                    client.close()
+                    return
         finally:
             self._remove_client(client)
 
@@ -450,8 +464,7 @@ class IpcServer:
         client.close()
         with self._lock:
             self._clients.pop(client.cid, None)
-            if client in self._threads:
-                self._threads.remove(client)
+            self._client_threads.pop(client.cid, None)
         self._log.info("client %d disconnected (%d active)", client.cid, self.client_count)
 
     def _broadcast_raw(self, frame: Frame) -> None:

@@ -51,12 +51,14 @@ from __future__ import annotations
 
 import logging
 import queue
+import re
 import threading
 import time
 import uuid
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
@@ -86,7 +88,7 @@ from atcaption_daemon.pipeline.output import process_final
 from atcaption_daemon.settings import Settings, SettingsStore
 from atcaption_daemon.stt.server_backend import ServerUnavailable
 
-__all__ = ["DaemonRuntime", "TranscriberBackend"]
+__all__ = ["DaemonRuntime", "TranscriberBackend", "matches_ownship"]
 
 _LOG = logging.getLogger("atcaption_daemon.runtime")
 
@@ -127,6 +129,7 @@ class _Pending:
 
     seg: UtteranceSegment
     t_submit: float
+    utc_start: str = ""
     audio_file: str | None = None
     wall_open: float | None = None
     t_start: float = 0.0
@@ -142,6 +145,68 @@ class TranscriberBackend(Protocol):
         hotwords: Sequence[str] | None = None,
         hotwords_boost: float | None = None,
     ) -> Any: ...
+
+
+_NATO_WORDS: dict[str, str] = {
+    "A": "alpha",
+    "B": "bravo",
+    "C": "charlie",
+    "D": "delta",
+    "E": "echo",
+    "F": "foxtrot",
+    "G": "golf",
+    "H": "hotel",
+    "I": "india",
+    "J": r"juliett?",
+    "K": "kilo",
+    "L": "lima",
+    "M": "mike",
+    "N": "november",
+    "O": "oscar",
+    "P": "papa",
+    "Q": "quebec",
+    "R": "romeo",
+    "S": "sierra",
+    "T": "tango",
+    "U": "uniform",
+    "V": "victor",
+    "W": "whiskey",
+    "X": r"x-?ray",
+    "Y": "yankee",
+    "Z": "zulu",
+}
+_N_NUMBER_RE = re.compile(r"^N([0-9]{1,5})([A-Z]{0,2})$")
+
+
+@lru_cache(maxsize=64)
+def _ownship_patterns(normalized_callsign: str) -> tuple[re.Pattern[str], ...]:
+    """Compile literal and spoken NATO-phonetic patterns for an ownship callsign."""
+    parts = normalized_callsign.split()
+    literal = re.compile(
+        r"(?<!\w)" + r"\s+".join(re.escape(p) for p in parts) + r"(?!\w)",
+        re.IGNORECASE,
+    )
+    patterns = [literal]
+    m = _N_NUMBER_RE.fullmatch(normalized_callsign)
+    if m:
+        digits, letters = m.group(1), m.group(2)
+        tokens: list[str] = [r"[\s,]*".join(re.escape(d) for d in digits)]
+        tokens.extend(_NATO_WORDS[ch] for ch in letters)
+        tail_pat = r"[\s,]+".join(tokens)
+        patterns.append(re.compile(r"(?<!\w)november[\s,]+" + tail_pat + r"(?!\w)", re.IGNORECASE))
+        # Abbreviated callsign (dropped leading "november"): require >=3 chars
+        # with letters or >=3 digits so short numbers like "42" don't false-match.
+        if (letters and len(digits) + len(letters) >= 3) or len(digits) >= 3:
+            patterns.append(re.compile(r"(?<!\w)" + tail_pat + r"(?!\w)", re.IGNORECASE))
+    return tuple(patterns)
+
+
+def matches_ownship(text: str, callsign: str) -> bool:
+    """True when ``text`` contains ``callsign`` as a whole token or spoken N-number."""
+    cs = " ".join(callsign.split()).upper()
+    if not cs or not text:
+        return False
+    return any(pat.search(text) is not None for pat in _ownship_patterns(cs))
 
 
 def utc_now_z(seconds_offset: float = 0.0) -> str:
@@ -216,6 +281,7 @@ class DaemonRuntime:
         self._gps_had_valid = False
         self._gps_stale = False
         self._gps_drives = False  # latest-wins: manual set_location suppresses GPS
+        self._loc_gen = 0  # bumped by manual set_location to race-guard GPS rebuilds
         self._gps_gain_at = 0.0  # throttle for "fix acquired" diagnostics
         self._gps_lost_at = 0.0  # throttle for "fix lost" diagnostics (per direction:
         # a lost right after a gained must still report — flapping is capped
@@ -322,6 +388,10 @@ class DaemonRuntime:
             self._source.close()
         except Exception:  # noqa: BLE001 — shutdown must proceed
             self._log.exception("source.close raised")
+        try:
+            self._queue.put_nowait(_STOP)
+        except queue.Full:
+            pass
         for t in (self._capture_thread, self._worker_thread):
             if t is not None and t.is_alive() and t is not threading.current_thread():
                 t.join(timeout=grace_sec)
@@ -341,11 +411,13 @@ class DaemonRuntime:
         while not self._stopping.is_set():
             if stop_event is not None and stop_event.is_set():
                 return
-            if exit_on_source_end and self._capture_done.is_set() and self._queue.empty():
-                # Give the worker a moment to drain the final segments.
-                time.sleep(0.1)
-                if self._queue.empty() and not self._worker_busy:
-                    return
+            if (
+                exit_on_source_end
+                and self._capture_done.is_set()
+                and self._queue.unfinished_tasks == 0
+                and not self._worker_busy
+            ):
+                return
             time.sleep(poll)
 
     # -- pause / resume (P1.10, Q7 + B7) ---------------------------------------------
@@ -426,6 +498,7 @@ class DaemonRuntime:
         # overlays until a fix moves ≥ (radius − 5) nm past this position.
         with self._gps_lock:
             self._gps_drives = False
+            self._loc_gen += 1
         stack = self._apply_settings_to_stack()
         where = ident if ident else f"{lat:.4f},{lon:.4f}"
         self._emit_event(
@@ -575,6 +648,7 @@ class DaemonRuntime:
         # is the only writer of segments; a recorder failure degrades logging,
         # never capture). The WAV name correlates with the final via the
         # queue item's ``audio_file``.
+        utc_start = utc_now_z(seg.duration_sec)
         audio_file: str | None = None
         rec = self._recorder
         if rec is not None and rec.enabled:
@@ -582,16 +656,23 @@ class DaemonRuntime:
                 audio_file = rec.record_segment(
                     seg.pcm,
                     duration_sec=seg.duration_sec,
-                    utc_start=utc_now_z(seg.duration_sec),
+                    utc_start=utc_start,
                 )
             except Exception:  # noqa: BLE001
                 self._log.exception("segment recording failed")
-        item = _Pending(seg=seg, t_submit=time.time(), audio_file=audio_file, wall_open=wall_open)
+        item = _Pending(
+            seg=seg,
+            t_submit=time.time(),
+            utc_start=utc_start,
+            audio_file=audio_file,
+            wall_open=wall_open,
+        )
         try:
             self._queue.put_nowait(item)
         except queue.Full:
             try:
                 self._queue.get_nowait()  # drop the oldest utterance
+                self._queue.task_done()
             except queue.Empty:
                 pass
             try:
@@ -617,10 +698,15 @@ class DaemonRuntime:
                     while self._paused.is_set() and not self._stopping.is_set():
                         self._resumed.wait(timeout=0.2)
                 continue
-            if item is _STOP:
-                break
-            item.t_start = time.time()  # P2.2: queue dwell = t_start − t_submit
-            self._process_segment(item)
+            try:
+                if item is _STOP:
+                    break
+                self._worker_busy = True
+                item.t_start = time.time()  # P2.2: queue dwell = t_start − t_submit
+                self._process_segment(item)
+            finally:
+                self._worker_busy = False
+                self._queue.task_done()
         self._worker_busy = False
 
     def _process_segment(self, p: _Pending) -> None:
@@ -692,10 +778,10 @@ class DaemonRuntime:
         proc = process_final(result.text, duration_sec=duration)
         latency_ms = max(0, int((time.time() - p.t_submit) * 1000))
         callsign = self._settings.callsign
-        is_ownship = bool(callsign) and callsign.casefold() in proc.text.casefold()
+        is_ownship = matches_ownship(proc.text, callsign) if callsign else False
         final = TranscriptFinal(
             id=uuid.uuid4().hex,
-            utc_start=utc_now_z(seg.duration_sec),
+            utc_start=p.utc_start or utc_now_z(seg.duration_sec),
             text=proc.text,
             is_ownship=is_ownship,
             latency_ms=latency_ms,
@@ -861,6 +947,7 @@ class DaemonRuntime:
         """
         radius = self._settings.radius_nm
         with self._gps_lock:
+            gen = self._loc_gen
             self._gps_fix = fix
             self._gps_fix_at = time.monotonic()
             self._gps_stale = False
@@ -911,9 +998,17 @@ class DaemonRuntime:
             radius_nm=radius,
             callsign=self._settings.callsign or None,
         )
+        overridden = False
         with self._gps_lock:
-            self._overlay_pos = pos
-            self._gps_drives = True
+            if self._loc_gen != gen:
+                overridden = True
+            else:
+                self._overlay_pos = pos
+                self._gps_drives = True
+        if overridden:
+            # A manual set_location raced with our stack rebuild; restore it.
+            self._apply_settings_to_stack()
+            return
         self._emit_event(
             Diagnostics(
                 level="info",

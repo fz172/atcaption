@@ -35,3 +35,20 @@ def test_airports_module_available():
 def test_load_unknown_module_raises():
     with pytest.raises(KeyError):
         shared.load("nonexistent_module")
+
+
+def test_normalize_teens_followed_by_digits():
+    assert shared.post_normalize("Twelve five") == "12 5"
+    assert shared.post_normalize("Eleven eight") == "11 8"
+    assert shared.post_normalize("Fifteen zero") == "15 0"
+    assert shared.post_normalize("Twenty five") == "25"
+    assert shared.post_normalize("Fifteen hundred") == "1500"
+    assert shared.post_normalize("Ten thousand") == "10000"
+
+
+def test_airports_haversine_antipodal_clamp():
+    import math
+
+    mod = shared.airports_module()
+    d = mod.haversine_km(0.0, 0.0, 0.0, 180.0)
+    assert d == pytest.approx(math.pi * mod.EARTH_RADIUS_KM, rel=1e-6)

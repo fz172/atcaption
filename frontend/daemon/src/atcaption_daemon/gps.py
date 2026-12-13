@@ -79,6 +79,9 @@ GPS_REBUILD_FLOOR_NM = 1.0
 #: Feed silence that means "the receiver is gone" (fixes are ~1 Hz).
 GPS_STALE_SEC = 10.0
 
+#: Cap for unterminated NMEA line buffering (protects against misconfigured baud).
+_MAX_NMEA_BUF_BYTES = 4096
+
 GGA = "GGA"
 RMC = "RMC"
 
@@ -94,9 +97,11 @@ class GpsError(RuntimeError):
 
 def verify_checksum(body: str, checksum: str) -> bool:
     """XOR of the bytes between ``$``/``!`` and ``*`` must equal ``*HH``."""
+    if len(checksum) != 2:
+        return False
     try:
-        expect = int(checksum[:2], 16)
-    except (ValueError, IndexError):
+        expect = int(checksum, 16)
+    except ValueError:
         return False
     calc = 0
     for byte in body.encode("utf-8", "replace"):
@@ -272,6 +277,7 @@ def haversine_nm(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     dp = p2 - p1
     dl = math.radians(lon2 - lon1)
     a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    a = min(1.0, max(0.0, a))
     return 2 * EARTH_RADIUS_NM * math.asin(math.sqrt(a))
 
 
@@ -558,12 +564,16 @@ class GpsSource:
                     if line:
                         self._handle_line(line)
                         last_line = time.monotonic()
+                if len(buf) > _MAX_NMEA_BUF_BYTES:
+                    self._log.warning("GPS line buffer exceeded %d bytes; discarding", _MAX_NMEA_BUF_BYTES)
+                    buf = b""
             else:
                 with self._lock:
                     silent = time.monotonic() - last_line > self._stale_sec
-                    if silent and not self._stale:
+                    became_stale = silent and not self._stale
+                    if became_stale:
                         self._stale = True
-                if silent:
+                if became_stale:
                     self._status("stale")
         # drain whatever arrived after the stop flag
         try:

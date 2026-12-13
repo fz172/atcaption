@@ -274,3 +274,42 @@ def test_diagnostics_hook_survives_no_hook(fake_arecord, monkeypatch):
         assert src.clip_count >= 1
     finally:
         src.close()
+
+
+def test_odd_byte_pipe_chunks_do_not_misalign_clipping():
+    src = AlsaLiveSource("default")
+    # Build two 960-byte frames of quiet audio (amplitude 1000 s16le), split at an odd byte offset.
+    frame = struct.pack("<h", 1000) * (FRAME_BYTES // 2)
+    pcm = frame + frame
+    odd_chunks = [pcm[:3], pcm[3:965], pcm[965:]]
+
+    class FakeStdout:
+        def __init__(self, chunks):
+            self._chunks = list(chunks)
+
+        def read1(self, n):
+            return self._chunks.pop(0) if self._chunks else b""
+
+        def close(self):
+            pass
+
+    class FakeProc:
+        def __init__(self, chunks):
+            self.stdout = FakeStdout(chunks)
+            self.stderr = None
+            self.returncode = 0
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            return 0
+
+    src._proc = FakeProc(odd_chunks)
+    src._spawned_at = time.monotonic()
+    src._max_restarts = 0
+    it = src.frames()
+    out = [next(it), next(it)]
+    assert out == [frame, frame]
+    assert src.clip_count == 0
+    assert src.last_peak == 1000

@@ -412,3 +412,25 @@ def test_handler_exception_becomes_error_ack(server_path, recorded):
     finally:
         client.close()
         srv.stop()
+
+
+def test_client_threads_cleaned_up_on_disconnect(server, server_path):
+    for _ in range(5):
+        c = ContractClient(server_path)
+        c.read_frame()
+        c.close()
+    assert wait_until(lambda: server.client_count == 0 and len(server._client_threads) == 0, timeout=3.0)
+
+
+def test_unterminated_oversize_buffer_disconnects_client(server_path):
+    srv = IpcServer(server_path, max_line_bytes=128)
+    srv.start()
+    raw = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        raw.connect(str(server_path))
+        raw.settimeout(3.0)
+        raw.sendall(b"x" * 512)  # no newline
+        assert wait_until(lambda: srv.client_count == 0, timeout=3.0)
+    finally:
+        raw.close()
+        srv.stop()

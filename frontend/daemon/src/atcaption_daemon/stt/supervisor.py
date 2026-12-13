@@ -81,6 +81,7 @@ class ServerSpec:
     host: str = "127.0.0.1"
     port: int = 0  # 0 → pick a free ephemeral port
     language: str = "en"
+    transcript_mode: str = "clean"
     warmup: bool = True  # False → pass --no-warmup (faster start, slower first request)
     extra_args: tuple[str, ...] = ()
 
@@ -219,7 +220,14 @@ class CrispAsrServerSupervisor:
                 self._last_error = f"spawn failed: {exc}"
                 self._set_state(STATE_STOPPED, self._last_error)
                 raise
-            ok = self._wait_ready_locked(self._health_timeout)
+            child = self._child
+            assert child is not None
+        ok = self._wait_ready(child, self._health_timeout)
+        with self._lock:
+            if self._stop_requested:
+                self._terminate_child_locked("stop requested")
+                self._set_state(STATE_STOPPED, "stopped")
+                raise ServerNotReady("server stopped during startup")
             if not ok:
                 self._terminate_child_locked("start timeout")
                 self._set_state(STATE_STOPPED, self._last_error or "start timeout")
@@ -315,6 +323,8 @@ class CrispAsrServerSupervisor:
             "--port",
             str(port),
         ]
+        if spec.transcript_mode:
+            cmd.extend(["--transcript-mode", spec.transcript_mode])
         if not spec.warmup:
             cmd.append("--no-warmup")
         cmd.extend(spec.extra_args)
@@ -355,39 +365,60 @@ class CrispAsrServerSupervisor:
 
     # -- internals: readiness ---------------------------------------------------
 
-    def _health_ok_locked(self) -> bool:
-        """One /health probe; updates the fail counter. Never raises."""
-        if self._child is None or self._child.poll() is not None:
-            return False
+    def _probe_health(self, expected_child: subprocess.Popen[bytes] | None = None) -> bool:
+        """One /health probe without holding ``self._lock`` across HTTP I/O."""
+        with self._lock:
+            child = self._child
+            if expected_child is not None and child is not expected_child:
+                return False
+            if child is None or child.poll() is not None or self._port == 0:
+                return False
+            url = f"http://{self._spec.host}:{self._port}/health"
+            timeout = min(2.0, self._health_interval * 4)
+
+        err: str | None = None
         try:
-            doc = self.health(timeout=min(2.0, self._health_interval * 4))
+            doc = _http_get_json(url, timeout)
             ok = doc.get("status") == "ok"
+            if not ok:
+                err = f"health: status={doc.get('status')!r}"
         except (urllib.error.URLError, OSError, ValueError) as exc:
-            self._last_error = f"health: {exc}"
+            err = f"health: {exc}"
             ok = False
-        if ok:
-            self._health_fails = 0
-            self._last_error = None
-        else:
-            self._health_fails += 1
+
+        with self._lock:
+            if self._child is not child:
+                return False
+            if ok:
+                self._health_fails = 0
+                self._last_error = None
+            else:
+                self._health_fails += 1
+                self._last_error = err
         return ok
 
-    def _wait_ready_locked(self, timeout: float) -> bool:
+    def _wait_ready(self, child: subprocess.Popen[bytes], timeout: float) -> bool:
         t0 = time.monotonic()
         deadline = t0 + timeout
         while time.monotonic() < deadline:
-            if self._stop_requested:
-                self._last_error = "stop requested while waiting for readiness"
-                return False
-            child = self._child
-            if child is not None and child.poll() is not None:
-                self._last_error = f"child exited early (rc={child.returncode})"
-                return False
-            if self._health_ok_locked():
-                self.startup_sec = time.monotonic() - t0
-                return True
+            with self._lock:
+                if self._stop_requested:
+                    self._last_error = "stop requested while waiting for readiness"
+                    return False
+                if self._child is not child:
+                    return False
+                if child.poll() is not None:
+                    self._last_error = f"child exited early (rc={child.returncode})"
+                    return False
+            if self._probe_health(expected_child=child):
+                with self._lock:
+                    if self._stop_requested or self._child is not child:
+                        return False
+                    self.startup_sec = time.monotonic() - t0
+                    return True
             time.sleep(self._health_interval)
-        self._last_error = self._last_error or "health timeout"
+        with self._lock:
+            self._last_error = self._last_error or "health timeout"
         return False
 
     # -- internals: watchdog ----------------------------------------------------
@@ -409,6 +440,8 @@ class CrispAsrServerSupervisor:
 
     def _watchdog_tick(self) -> None:
         detail: str | None = None
+        do_probe = False
+        child: subprocess.Popen[bytes] | None = None
         with self._lock:
             if self._stop_requested or self._state == STATE_STOPPED:
                 return
@@ -419,8 +452,20 @@ class CrispAsrServerSupervisor:
                 detail = f"child died (rc={rc})" if child is not None else "no child"
                 self._last_error = detail
             elif self._state == STATE_READY:
-                self._health_ok_locked()
-                if self._health_fails < self._health_fail_limit:
+                do_probe = True
+            else:
+                return  # starting/restarting — recovery owns the transition
+
+        if do_probe:
+            self._probe_health(expected_child=child)
+            with self._lock:
+                if self._stop_requested or self._state != STATE_READY or self._child is not child:
+                    return
+                if child is None or child.poll() is not None:
+                    rc = child.returncode if child is not None else None
+                    detail = f"child died (rc={rc})" if child is not None else "no child"
+                    self._last_error = detail
+                elif self._health_fails < self._health_fail_limit:
                     # Healthy tick: once stable long enough, forget the
                     # failure streak so the next isolated crash backs off
                     # from the bottom of the ladder again.
@@ -430,12 +475,13 @@ class CrispAsrServerSupervisor:
                     ):
                         self._consecutive_failures = 0
                     return
-                detail = f"/health failed {self._health_fails}× (hung?)"
-            else:
-                return  # starting/restarting — recovery owns the transition
-        # Recovery runs OUTSIDE the lock so its backoff sleep and respawn
-        # wait never block stop()/start() callers (phase 2 especially).
-        self._recover(detail)
+                else:
+                    detail = f"/health failed {self._health_fails}× (hung?)"
+
+        if detail is not None:
+            # Recovery runs OUTSIDE the lock so its backoff sleep and respawn
+            # wait never block stop()/start() callers.
+            self._recover(detail)
 
     def _recover(self, detail: str) -> None:
         # Phase 1 (lock held): clean up the dead child, announce restart.
@@ -457,24 +503,33 @@ class CrispAsrServerSupervisor:
                 return
             time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
 
-        # Phase 3 (lock held): respawn + wait ready. The wait loop checks
-        # _stop_requested every health_interval, so a concurrent stop()
-        # unblocks it quickly instead of waiting out health_timeout.
+        # Phase 3 (spawn under lock, wait_ready outside lock, commit under lock).
+        child: subprocess.Popen[bytes] | None = None
+        spawn_ok = True
         with self._lock:
             if self._stop_requested:
                 return
             try:
                 self._spawn_locked()
+                child = self._child
                 self._set_state(STATE_STARTING, "respawning after crash")
-                ok = self._wait_ready_locked(self._health_timeout)
             except OSError as exc:  # spawn failure (binary gone, …) — keep retrying
                 self._last_error = f"respawn failed: {exc}"
-                ok = False
+                spawn_ok = False
+                self._set_state(STATE_RESTARTING, self._last_error)
+
+        ok = self._wait_ready(child, self._health_timeout) if (spawn_ok and child is not None) else False
+
+        with self._lock:
+            if self._stop_requested:
+                self._terminate_child_locked("stop requested")
+                return
             if not ok:
-                # Leave no half-alive child behind: terminate it and stay in
+                # Leave no half-alive child behind: terminate it and return to
                 # RESTARTING so the next watchdog tick retries with a grown
                 # backoff (the ladder caps at its last value).
                 self._terminate_child_locked("respawn not ready")
+                self._set_state(STATE_RESTARTING, self._last_error or "respawn not ready")
                 self._log.error("respawn not ready: %s", self._last_error)
                 return
             self._ready_since = time.monotonic()

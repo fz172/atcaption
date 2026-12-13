@@ -35,6 +35,7 @@ import pytest
 
 from atcaption_daemon.stt.supervisor import (
     STATE_READY,
+    STATE_RESTARTING,
     STATE_STARTING,
     STATE_STOPPED,
     CrispAsrServerSupervisor,
@@ -236,7 +237,12 @@ def test_default_command_matches_spec_section_6_1(fake_env):
         "127.0.0.1",
         "--port",
         "4321",
+        "--transcript-mode",
+        "clean",
     ]
+    verbatim = ServerSpec(binary=spec.binary, model=spec.model, transcript_mode="verbatim")
+    assert "--transcript-mode" in sup._default_command(verbatim, 1)
+    assert sup._default_command(verbatim, 1)[10:12] == ["--transcript-mode", "verbatim"]
     no_warm = ServerSpec(binary=spec.binary, model=spec.model, warmup=False)
     assert sup._default_command(no_warm, 1)[-1] == "--no-warmup"
     extra = ServerSpec(binary=spec.binary, model=spec.model, extra_args=("--server-workers", "2"))
@@ -386,3 +392,38 @@ def test_callback_exception_does_not_break_supervisor(fake_env):
         assert sup.state == STATE_READY
     finally:
         sup.stop()
+
+
+def test_failed_respawn_returns_to_restarting_state(fake_env):
+    """If respawn fails readiness, state resets from STARTING back to RESTARTING."""
+    make_spec, factory, _ = fake_env
+    sup = make_supervisor(
+        make_spec(),
+        factory("always-die"),
+        health_timeout=0.4,
+        backoff=(0.01,),
+    )
+    sup._set_state(STATE_READY, "simulated")
+    sup._recover("simulated crash")
+    assert sup.state == STATE_RESTARTING
+    assert sup.pid is None
+
+
+def test_wait_ready_not_blocked_during_slow_respawn(fake_env):
+    """wait_ready(timeout=...) must honor its short timeout even while respawn waits."""
+    make_spec, factory, _ = fake_env
+    sup = make_supervisor(
+        make_spec(),
+        factory("no-serve"),
+        health_timeout=5.0,
+        backoff=(0.01,),
+    )
+    t = threading.Thread(target=lambda: sup._recover("simulated"), daemon=True)
+    t.start()
+    assert wait_until(lambda: sup.state == STATE_STARTING, timeout=2.0)
+    t0 = time.monotonic()
+    assert sup.wait_ready(timeout=0.15) is False
+    elapsed = time.monotonic() - t0
+    assert elapsed < 1.0
+    sup.stop()
+    t.join(timeout=2.0)

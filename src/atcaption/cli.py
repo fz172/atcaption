@@ -30,8 +30,8 @@ def _cmd_transcribe(args: argparse.Namespace) -> None:
             model=args.model,
             models_dir=args.models_dir,
             device=args.device,
-            compute_type=args.compute_type,
             beam_size=resolve_beam_size(args.beam_size, args.backend),
+            transcript_mode=args.transcript_mode,
             hotwords=args.hotwords,
             hotwords_files=args.hotwords_file,
         ),
@@ -82,6 +82,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_tr.add_argument("--device", type=str, default="cpu", help="Inference device")
     p_tr.add_argument("--beam-size", type=int, default=None,
                       help="Beam width (default: 1 - hotwords require greedy decoding)")
+    p_tr.add_argument(
+        "--transcript-mode",
+        choices=("verbatim", "clean"),
+        default="clean",
+        help="Cohere Transcribe output mode: clean (default, matches v7) or verbatim",
+    )
     p_tr.add_argument("--hotwords", type=str, default=None,
                       help="Comma-separated hotwords for CrispASR greedy decoding biasing")
     p_tr.add_argument("--hotwords-file", type=Path, action="append", default=None,

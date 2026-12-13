@@ -115,6 +115,7 @@ class AlsaLiveSource(AudioSource):
 
         # Monitoring state (readable for a future diagnostics screen).
         self.last_peak: int = 0
+        self.max_peak: int = 0
         self.clip_count: int = 0
         self.restart_count: int = 0
         self._last_clip_diag = 0.0
@@ -134,6 +135,7 @@ class AlsaLiveSource(AudioSource):
         while time.monotonic() < deadline:
             rc = self._proc.poll()
             if rc is not None:
+                self._join_stderr_thread()
                 err = self._drain_stderr_tail()
                 self._close_pipes(self._proc)
                 self._proc = None
@@ -168,6 +170,7 @@ class AlsaLiveSource(AudioSource):
             while len(self._buf) >= FRAME_BYTES:
                 frame = bytes(self._buf[:FRAME_BYTES])
                 del self._buf[:FRAME_BYTES]
+                self._monitor_level(frame)
                 yield frame
             if self._closing:
                 return
@@ -181,7 +184,6 @@ class AlsaLiveSource(AudioSource):
                     return
                 raise AlsaSourceError(f"read failed on {self.device}: {exc}") from exc
             if data:
-                self._monitor_level(data)
                 self._buf += data
                 continue
             # EOF: the child exited (or closed stdout). Drain, classify, restart.
@@ -338,8 +340,9 @@ class AlsaLiveSource(AudioSource):
         if sys.byteorder == "big":  # pragma: no cover — targets are LE
             samples.byteswap()
         peak = max(map(abs, samples))
-        if peak > self.last_peak:
-            self.last_peak = peak
+        self.last_peak = peak
+        if peak > self.max_peak:
+            self.max_peak = peak
         threshold = self._clip_peak * 32_767
         if peak >= threshold:
             self.clip_count += 1

@@ -20,6 +20,7 @@ from typing import Callable
 
 __all__ = [
     "DEFAULT_CRISPARS",
+    "DEFAULT_CRISPASR",
     "DEFAULT_MODEL",
     "REPO_ROOT",
     "SttStack",
@@ -32,10 +33,19 @@ __all__ = [
 
 _LOG = logging.getLogger("atcaption_daemon.launch")
 
-#: …/<repo>/frontend/daemon/src/atcaption_daemon/launch.py → repo root.
-REPO_ROOT = Path(__file__).resolve().parents[4]
+def _find_repo_root(start: Path) -> Path:
+    """Locate repo root without assuming a fixed parent depth (safe in wheels)."""
+    resolved = start.resolve()
+    for parent in resolved.parents:
+        if (parent / "config").is_dir() and (parent / "pyproject.toml").is_file():
+            return parent
+    return Path.cwd()
+
+
+REPO_ROOT = _find_repo_root(Path(__file__))
 DEFAULT_MODEL = REPO_ROOT / "releases" / "model" / "model-q8_0.gguf"
-DEFAULT_CRISPARS = REPO_ROOT / "models" / "crispasr" / "crispasr"
+DEFAULT_CRISPASR = REPO_ROOT / "models" / "crispasr" / "crispasr"
+DEFAULT_CRISPARS = DEFAULT_CRISPASR  # backwards-compatible alias
 
 
 def default_socket_path() -> Path:
@@ -62,8 +72,8 @@ def resolve_crispasr(explicit: Path | None = None) -> Path:
         if not explicit.is_file():
             raise FileNotFoundError(f"crispasr binary not found: {explicit}")
         return explicit
-    if DEFAULT_CRISPARS.is_file():
-        return DEFAULT_CRISPARS
+    if DEFAULT_CRISPASR.is_file():
+        return DEFAULT_CRISPASR
     on_path = shutil.which("crispasr")
     if on_path:
         return Path(on_path)

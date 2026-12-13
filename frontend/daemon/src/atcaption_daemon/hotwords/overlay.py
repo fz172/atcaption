@@ -51,9 +51,17 @@ DEFAULT_TYPES = frozenset(
     {"small_airport", "medium_airport", "large_airport", "seaplane_base", "balloonport"}
 )
 
-#: Dev-checkout layout: …/<repo>/frontend/daemon/src/atcaption_daemon/hotwords/overlay.py.
+def _find_repo_root(start: Path) -> Path:
+    """Locate repo root without assuming a fixed parent depth (safe in wheels)."""
+    resolved = start.resolve()
+    for parent in resolved.parents:
+        if (parent / "config").is_dir() and (parent / "pyproject.toml").is_file():
+            return parent
+    return Path.cwd()
+
+
 #: Production staging (P5) overrides these via constructor arguments / CLI flags.
-REPO_ROOT = Path(__file__).resolve().parents[5]
+REPO_ROOT = _find_repo_root(Path(__file__))
 CONFIG_DIR = REPO_ROOT / "config"
 ATC_HOTWORDS_FILE = CONFIG_DIR / "atc_hotwords.txt"
 AIRLINES_HOTWORDS_FILE = CONFIG_DIR / "aircraft_airlines_hotwords.txt"

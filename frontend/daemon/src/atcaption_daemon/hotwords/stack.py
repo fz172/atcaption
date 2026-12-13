@@ -29,6 +29,7 @@ per-phrase boost weighting would need a server-side change (noted in §8).
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from dataclasses import dataclass, field
@@ -56,6 +57,8 @@ DEFAULT_BOOST = 2.0
 ATC_HOTWORDS_FILE = overlay_mod.ATC_HOTWORDS_FILE
 AIRLINES_HOTWORDS_FILE = overlay_mod.AIRLINES_HOTWORDS_FILE
 AIRPORT_INDEX_FILE = overlay_mod.AIRPORT_INDEX_FILE
+
+_LOG = logging.getLogger("atcaption_daemon.hotwords.stack")
 
 _BOOST_SUFFIX_RE = re.compile(r"\^\d+(?:\.\d+)?$")
 # Ownship callsign: alnum + dash + space, 1–16 chars (covers tail numbers and
@@ -114,7 +117,8 @@ def _parse_hotword_file(path: Path) -> list[str]:
     phrases: list[str] = []
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError:
+    except OSError as exc:
+        _LOG.warning("hotword file unreadable (%s): %s", path, exc)
         return phrases
     for line in text.splitlines():
         s = line.strip()
@@ -189,7 +193,7 @@ class HotwordStackManager:
 
         self._lock = threading.RLock()
         self._stack = self._build(1, None, DEFAULT_RADIUS_NM, None)
-        self._key: tuple | None = None  # (location, radius, callsign) of the current stack
+        self._key: tuple | None = (None, float(DEFAULT_RADIUS_NM), None)
 
     # -- public API --------------------------------------------------------------
 

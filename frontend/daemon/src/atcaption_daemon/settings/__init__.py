@@ -23,6 +23,7 @@ import json
 import logging
 import math
 import os
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -175,6 +176,7 @@ class SettingsStore:
 
     def __init__(self, path: Path | str) -> None:
         self._path = Path(path)
+        self._lock = threading.RLock()
         self._settings = Settings()
         self.corrupt = False
         self.last_load_error: str | None = None
@@ -185,7 +187,8 @@ class SettingsStore:
 
     @property
     def current(self) -> Settings:
-        return self._settings
+        with self._lock:
+            return self._settings
 
     # -- load ----------------------------------------------------------------------
 
@@ -195,40 +198,41 @@ class SettingsStore:
         Sets :attr:`corrupt` / :attr:`last_load_error` for the diagnostics
         event (§9); never raises.
         """
-        self.corrupt = False
-        self.last_load_error = None
-        try:
-            raw_text = self._path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            self._settings = Settings()  # first boot: defaults, not "corrupt"
-            return self._settings
-        except OSError as exc:
-            self.corrupt = True
-            self.last_load_error = f"cannot read {self._path}: {exc}"
-            self._settings = Settings()
-            return self._settings
+        with self._lock:
+            self.corrupt = False
+            self.last_load_error = None
+            try:
+                raw_text = self._path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                self._settings = Settings()  # first boot: defaults, not "corrupt"
+                return self._settings
+            except OSError as exc:
+                self.corrupt = True
+                self.last_load_error = f"cannot read {self._path}: {exc}"
+                self._settings = Settings()
+                return self._settings
 
-        try:
-            doc = json.loads(raw_text)
-        except ValueError as exc:
-            self.corrupt = True
-            self.last_load_error = f"malformed JSON in {self._path}: {exc}"
-            self._settings = Settings()
-            return self._settings
-        if not isinstance(doc, dict):
-            self.corrupt = True
-            self.last_load_error = f"settings root is {type(doc).__name__}, expected object"
-            self._settings = Settings()
-            return self._settings
-        version = doc.get("v")
-        if version != SETTINGS_VERSION:
-            self.corrupt = True
-            self.last_load_error = f"unsupported settings version {version!r} (want {SETTINGS_VERSION})"
-            self._settings = Settings()
-            return self._settings
+            try:
+                doc = json.loads(raw_text)
+            except ValueError as exc:
+                self.corrupt = True
+                self.last_load_error = f"malformed JSON in {self._path}: {exc}"
+                self._settings = Settings()
+                return self._settings
+            if not isinstance(doc, dict):
+                self.corrupt = True
+                self.last_load_error = f"settings root is {type(doc).__name__}, expected object"
+                self._settings = Settings()
+                return self._settings
+            version = doc.get("v")
+            if version != SETTINGS_VERSION:
+                self.corrupt = True
+                self.last_load_error = f"unsupported settings version {version!r} (want {SETTINGS_VERSION})"
+                self._settings = Settings()
+                return self._settings
 
-        self._settings = _sanitize(doc)
-        return self._settings
+            self._settings = _sanitize(doc)
+            return self._settings
 
     # -- save ----------------------------------------------------------------------
 
@@ -239,26 +243,29 @@ class SettingsStore:
         must survive disk failures can catch and continue with the in-memory
         state (the UI gets an error ack instead, §7.1).
         """
-        settings = settings or self._settings
-        doc = {"v": SETTINGS_VERSION, **settings.to_dict()}
-        payload = (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        with self._lock:
+            settings = settings or self._settings
+            doc = {"v": SETTINGS_VERSION, **settings.to_dict()}
+            payload = (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._path.with_name(f"{self._path.name}.tmp.{os.getpid()}")
-        try:
-            with open(tmp, "wb") as f:
-                f.write(payload)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, self._path)  # atomic on POSIX
-            self._fsync_dir(self._path.parent)
-        except BaseException:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._path.with_name(
+                f"{self._path.name}.tmp.{os.getpid()}.{threading.get_ident()}"
+            )
             try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise
-        self._settings = settings
+                with open(tmp, "wb") as f:
+                    f.write(payload)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, self._path)  # atomic on POSIX
+                self._fsync_dir(self._path.parent)
+            except BaseException:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
+            self._settings = settings
 
     def apply(self, **changes: Any) -> Settings:
         """Validate + merge changes, persist, and return the new snapshot.
@@ -266,14 +273,15 @@ class SettingsStore:
         Unknown keys raise ``ValueError`` (typos in command handlers must not
         be silently dropped); invalid *values* clamp to range defaults (§7.2).
         """
-        allowed = set(Settings().to_dict())
-        unknown = set(changes) - allowed
-        if unknown:
-            raise ValueError(f"unknown settings keys: {sorted(unknown)}")
-        merged_doc = {**self._settings.to_dict(), **changes}
-        new = _sanitize(merged_doc)
-        self.save(new)
-        return new
+        with self._lock:
+            allowed = set(Settings().to_dict())
+            unknown = set(changes) - allowed
+            if unknown:
+                raise ValueError(f"unknown settings keys: {sorted(unknown)}")
+            merged_doc = {**self._settings.to_dict(), **changes}
+            new = _sanitize(merged_doc)
+            self.save(new)
+            return new
 
     # -- internals -------------------------------------------------------------------
 

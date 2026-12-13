@@ -87,16 +87,24 @@ class EnergyGate:
         hangover_ms: int = 400,
         pre_roll_ms: int = 150,
         frame_ms: int = 30,
+        max_utterance_sec: float | None = 35.0,
     ) -> None:
         if not 0.0 < threshold <= 1.0:
             raise ValueError(f"threshold must be in (0, 1] (normalized RMS), got {threshold}")
         if min_speech_ms < frame_ms:
             raise ValueError("min_speech_ms must be >= frame_ms")
+        if max_utterance_sec is not None and max_utterance_sec < min_speech_ms / 1000.0:
+            raise ValueError("max_utterance_sec must be >= min_speech_ms / 1000.0")
         self._threshold = float(threshold)
         self.frame_ms = frame_ms
         self.min_frames = max(1, round(min_speech_ms / frame_ms))
         self.hangover_frames = max(0, round(hangover_ms / frame_ms))
         self.pre_roll_frames = max(0, round(pre_roll_ms / frame_ms))
+        self.max_frames: int | None = (
+            max(1, round(max_utterance_sec * 1000.0 / frame_ms))
+            if max_utterance_sec is not None
+            else None
+        )
 
         self._frame_index = 0  # count of frames pushed (deterministic clock)
         self._state = "closed"
@@ -185,6 +193,9 @@ class EnergyGate:
             if self._silent_run >= self.hangover_frames:
                 seg = self._finish_utterance()
                 return iter((seg,))
+        if self.max_frames is not None and len(self._utter) >= self.max_frames:
+            seg = self._finish_utterance()
+            return iter((seg,))
         return iter(())
 
     def flush(self) -> UtteranceSegment | None:

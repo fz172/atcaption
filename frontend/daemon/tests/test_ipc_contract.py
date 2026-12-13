@@ -229,3 +229,13 @@ def test_immutable_frames():
     with pytest.raises(AttributeError):
         f.text = "changed"  # type: ignore[misc]
     assert replace(f, text="ok").text == "ok"
+
+
+def test_rejects_bool_version_and_non_finite_floats():
+    with pytest.raises(ContractError, match="contract version"):
+        decode_line(json.dumps({"v": True, "type": "pause"}))
+    for bad in ("NaN", "Infinity", "-Infinity"):
+        with pytest.raises(ContractError, match="finite"):
+            decode_line(f'{{"v": 1, "type": "set_hotword_radius", "nm": {bad}}}')
+        with pytest.raises(ContractError, match="finite"):
+            decode_line(f'{{"v": 1, "type": "set_squelch", "threshold": {bad}}}')

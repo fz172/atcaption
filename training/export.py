@@ -239,7 +239,7 @@ def export_merged_cohere_to_gguf(
     base_model: str,
     quantize: str = "q8_0",
     crispasr_dir: Path | str = Path("models/crispasr"),
-    converter_script: Path | str = Path("scripts/convert-cohere-asr-v2-to-gguf.py"),
+    converter_script: Path | str = Path(__file__).resolve().parent / "scripts" / "convert-cohere-asr-v2-to-gguf.py",
 ) -> dict[str, str]:
     """Convert a merged Cohere Transcribe 2 HF directory to CrispASR GGUF.
 

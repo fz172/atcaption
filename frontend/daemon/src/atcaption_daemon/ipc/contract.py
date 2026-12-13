@@ -22,6 +22,7 @@ Conventions:
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any, ClassVar
@@ -106,7 +107,10 @@ def _float(d: dict[str, Any], name: str) -> float:
     v = _key(d, name)
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise ContractError(f"field '{name}' must be a number, got {type(v).__name__}")
-    return float(v)
+    out = float(v)
+    if not math.isfinite(out):
+        raise ContractError(f"field '{name}' must be finite")
+    return out
 
 
 def _utc(d: dict[str, Any], name: str) -> str:
@@ -316,7 +320,7 @@ def decode_line(line: str) -> Event | Command:
         raise ContractError(f"frame must be a JSON object, got {type(d).__name__}")
 
     v = d.get("v")
-    if v != CONTRACT_VERSION:
+    if isinstance(v, bool) or not isinstance(v, int) or v != CONTRACT_VERSION:
         raise ContractError(f"unsupported contract version {v!r} (expected {CONTRACT_VERSION})")
     t = d.get("type")
     if not isinstance(t, str):

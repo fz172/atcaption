@@ -188,3 +188,10 @@ def test_empty_frames_are_ignored():
     gate = EnergyGate()
     assert list(gate.push(b"")) == []
     assert gate.frames_pushed == 0
+
+
+def test_max_utterance_sec_splits_continuous_speech():
+    gate = EnergyGate(threshold=0.02, min_speech_ms=120, hangover_ms=400, pre_roll_ms=60, max_utterance_sec=0.6)
+    segs = run_gate(speech(1.5), gate)
+    assert len(segs) >= 2
+    assert all(s.duration_sec <= 0.65 for s in segs)

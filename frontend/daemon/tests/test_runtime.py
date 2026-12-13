@@ -518,7 +518,10 @@ def test_pause_mid_transmission_per_b7(tmp_path, stacks):
     script = ONE_UTTERANCE + tone_frames(30)  # utt2 opens over the tone tail
     source = ScriptedSource(script, tail="tone")
     tr = FakeTranscriber(text="roger", block=gate)
-    rt, _, events = make_runtime(tmp_path, source, tr, stacks)
+    # Unpaced infinite tone tail pumps >35s of frames before pause() runs unless uncapped.
+    rt, _, events = make_runtime(
+        tmp_path, source, tr, stacks, gate_kwargs={"max_utterance_sec": None}
+    )
     rt.start()
     try:
         # wait until the first request is in flight
@@ -561,7 +564,10 @@ def test_pause_flushes_open_utterance(tmp_path, stacks):
     # 10 silence + 40 tone, then a tone tail → the gate is OPEN at pause.
     source = ScriptedSource(silence_frames(10) + tone_frames(40), tail="tone")
     tr = FakeTranscriber(text="mid transmission")
-    rt, _, events = make_runtime(tmp_path, source, tr, stacks)
+    # Unpaced infinite tone tail pumps >35s of frames before pause() runs unless uncapped.
+    rt, _, events = make_runtime(
+        tmp_path, source, tr, stacks, gate_kwargs={"max_utterance_sec": None}
+    )
     rt.start()
     try:
         assert wait_until(lambda: source.pulled > 55, timeout=5.0)  # well into the tone
@@ -647,3 +653,42 @@ def test_inference_error_surfaces_then_recovers(tmp_path, stacks):
         assert wait_until(lambda: rt.rx == "listening", timeout=2.0)
     finally:
         rt.stop()
+
+
+def test_ownship_matches_spoken_nato_and_rejects_substrings():
+    from atcaption_daemon.runtime import matches_ownship
+
+    assert matches_ownship("cessna n532sl downwind", "N532SL") is True
+    assert matches_ownship("sling november 532 sierra lima, traffic", "N532SL") is True
+    assert matches_ownship("532 sierra lima, cleared to land", "N532SL") is True
+    assert matches_ownship("november 5 3 2 sierra, lima", "N532SL") is True
+    assert matches_ownship("cessna 1532 sierra lima", "N532SL") is False
+    assert matches_ownship("cessna 532 sierra", "N532SL") is False
+    assert matches_ownship("runway 242 cleared", "42") is False
+    assert matches_ownship("skyhawk 42 cleared", "42") is True
+    assert matches_ownship("runway 42 cleared", "N42") is False
+    assert matches_ownship("november 42 cleared", "N42") is True
+
+
+def test_utc_start_matches_diaglog_wav_even_after_slow_inference(tmp_path, stacks):
+    import json
+
+    logs = tmp_path / "logs"
+    (tmp_path / "settings.json").write_text(json.dumps({"v": 1, "logging_enabled": True}))
+    delay = threading.Event()
+    source = ScriptedSource(ONE_UTTERANCE)
+    tr = FakeTranscriber(text="Cessna 123AB.", block=delay)
+    rt, _, events = make_runtime(tmp_path, source, tr, stacks, logs_dir=logs)
+    rt.start()
+    try:
+        assert tr.entered.wait(timeout=5.0)
+        time.sleep(1.2)  # force >1s inference lag across second boundary
+        delay.set()
+        assert wait_until(lambda: len(of_type(events, TranscriptFinal)) == 1, timeout=5.0)
+    finally:
+        rt.stop()
+    final = of_type(events, TranscriptFinal)[0]
+    row = json.loads((logs / "transcripts.jsonl").read_text().splitlines()[0])
+    assert row["utc_start"] == final.utc_start
+    compact = final.utc_start.replace(":", "").replace("-", "")
+    assert row["audio_file"] == f"{compact}.wav"

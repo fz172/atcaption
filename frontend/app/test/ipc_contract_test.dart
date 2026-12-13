@@ -101,7 +101,7 @@ void main() {
     test('non-object', () => expect(() => decode('[1,2,3]'), throwsA(isA<ContractError>())));
     test('empty line', () => expect(() => decode('   '), throwsA(isA<ContractError>())));
 
-    for (final v in <Object?>[0, 2, '1', null]) {
+    for (final v in <Object?>[0, 2, '1', null, true]) {
       test('wrong contract version $v', () {
         expect(
           () => decode(jsonEncode({'v': v, 'type': 'pause'})),

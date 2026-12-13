@@ -202,3 +202,56 @@ def test_settings_snapshot_hash():
     assert h1 == h2  # deterministic
     assert h1 != h3  # any change moves it
     assert len(h1) == 12 and all(c in "0123456789abcdef" for c in h1)
+
+
+def test_concurrent_record_and_stop_is_safe(tmp_path):
+    import threading
+
+    r = DiagnosticRecorder(tmp_path / "logs")
+    r.start()
+    errors: list[BaseException] = []
+
+    def writer() -> None:
+        try:
+            for i in range(50):
+                r.record_event("info", f"msg-{i}")
+                r.record_final(
+                    utc_start=UTC,
+                    text_final="ok",
+                    latency_ms=10,
+                    model_version="v",
+                    hotword_overlay_id=None,
+                    settings_hash="h",
+                )
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    t = threading.Thread(target=writer)
+    t.start()
+    r.stop()
+    t.join(timeout=5.0)
+    assert errors == []
+
+
+def test_failed_prune_does_not_corrupt_ledger(tmp_path, monkeypatch):
+    r = DiagnosticRecorder(tmp_path / "logs", max_bytes=len(PCM) + 200)
+    r.start()
+    r.record_segment(PCM, duration_sec=0.1, utc_start="2026-12-11T12:00:00Z")
+    before = r.stats()
+    assert before["segments_kept"] == 1
+
+    orig_unlink = Path.unlink
+
+    def fail_unlink(self, missing_ok=False):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(Path, "unlink", fail_unlink)
+    try:
+        r.record_segment(PCM, duration_sec=0.1, utc_start="2026-12-11T12:00:01Z")
+    finally:
+        monkeypatch.setattr(Path, "unlink", orig_unlink)
+    after = r.stats()
+    assert after["segments_kept"] == 2
+    assert after["segments_pruned"] == 0
+    assert after["segment_bytes"] > before["segment_bytes"]
+    r.stop()

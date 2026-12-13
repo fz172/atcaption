@@ -478,7 +478,11 @@ double _num(Map<String, dynamic> d, String name) {
   if (v is! num) {
     throw ContractError("field '$name' must be a number");
   }
-  return v.toDouble();
+  final out = v.toDouble();
+  if (!out.isFinite) {
+    throw ContractError("field '$name' must be finite");
+  }
+  return out;
 }
 
 String _utc(Map<String, dynamic> d, String name) {

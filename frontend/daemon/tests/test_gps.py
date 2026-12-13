@@ -281,3 +281,38 @@ def test_overlay_rebuild_decision_matrix():
     needed_small, _ = overlay_rebuild_needed(fix=GpsFix(lat=far[0], lon=far[1], quality=1, num_sats=8),
                                              last_build_pos=(48.0, 11.0), radius_nm=20)
     assert needed_small
+
+
+def test_verify_checksum_requires_two_hex_chars():
+    assert verify_checksum("GPGGA,123", "47") is False
+    assert verify_checksum("GPGGA,1", "4") is False
+    assert verify_checksum("GPGGA,1", "00EXTRA") is False
+    assert haversine_nm(0.0, 0.0, 0.0, 180.0) == pytest.approx(math.pi * 3440.065, rel=1e-6)
+
+
+def test_serial_stale_callback_fires_once_per_silence_episode(tmp_path):
+    class SilentFeed:
+        def open(self):
+            pass
+
+        def read(self, timeout: float) -> bytes:
+            time.sleep(0.02)
+            return b""
+
+        def close(self):
+            pass
+
+    import time
+
+    statuses: list[str] = []
+    gps = GpsSource(device="/dev/null", stale_sec=0.05, on_status=statuses.append)
+    gps._serial_feed = SilentFeed()
+    import threading
+
+    t = threading.Thread(target=gps._run_serial, daemon=True)
+    t.start()
+    assert wait_until(lambda: statuses.count("stale") == 1, timeout=2.0)
+    time.sleep(0.12)
+    gps._stopping.set()
+    t.join(timeout=2.0)
+    assert statuses.count("stale") == 1

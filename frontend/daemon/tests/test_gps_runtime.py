@@ -293,3 +293,37 @@ def test_gps_device_cli_override(tmp_path):
     assert rig.rt._gps is None
     assert any("GPS unavailable" in e.msg for e in of_type(rig.events, Diagnostics))
     rig.rt.stop()
+
+
+def test_manual_set_location_wins_race_against_inflight_gps_rebuild(tmp_path):
+    import threading
+
+    rig = GpsRig(tmp_path)
+    rig.start()
+
+    entered = threading.Event()
+    release = threading.Event()
+    orig_update = rig.stacks.update
+
+    def slow_gps_update(*args, **kwargs):
+        loc = kwargs.get("location")
+        if loc is not None and loc.source == "gps" and not entered.is_set():
+            entered.set()
+            release.wait(timeout=5.0)
+        return orig_update(*args, **kwargs)
+
+    rig.stacks.update = slow_gps_update
+    t = threading.Thread(target=lambda: rig.pump_fix(fix_at(0)), daemon=True)
+    t.start()
+    assert entered.wait(timeout=2.0)
+
+    # While GPS rebuild is in-flight, user manually sets KPAO.
+    ack = rig.rt.handle_command(None, SetLocation(ident="KPAO"))
+    assert ack.ok
+    release.set()
+    t.join(timeout=5.0)
+
+    assert rig.state().settings["location_source"] == "manual"
+    assert rig.stacks.current().location.source == "manual"
+    assert rig.stacks.current().location.ident == "KPAO"
+    rig.rt.stop()

@@ -202,3 +202,30 @@ def test_overlong_callsign_rejected_not_truncated(store_path):
     assert s.callsign == ""  # rejected → unset (stack would reject it at request time too)
     s = store.apply(callsign="Speedbird 123")
     assert s.callsign == "SPEEDBIRD 123"
+
+
+def test_concurrent_apply_does_not_collide_on_temp_file(store_path):
+    import threading
+
+    store = SettingsStore(store_path)
+    store.load()
+    errors: list[BaseException] = []
+
+    def worker(idx: int) -> None:
+        try:
+            for j in range(15):
+                store.apply(radius_nm=20 + ((idx * 15 + j) % 81))
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+        assert not t.is_alive()
+    assert errors == []
+    reloaded = SettingsStore(store_path).load()
+    assert not store.corrupt
+    assert 20.0 <= reloaded.radius_nm <= 100.0
+    assert list(store_path.parent.glob("*.tmp.*")) == []

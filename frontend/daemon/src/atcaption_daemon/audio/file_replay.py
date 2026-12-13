@@ -120,12 +120,19 @@ class FileReplaySource(AudioSource):
         assert self._pcm is not None
         pcm = self._pcm
         bytes_per_sec = SAMPLE_RATE * SAMPLE_WIDTH
-        start = time.monotonic()
+        next_due = time.monotonic()
         for off in range(0, len(pcm), self.frame_bytes):
-            yield pcm[off : off + self.frame_bytes]
+            chunk = pcm[off : off + self.frame_bytes]
+            yield chunk
             if self.pacing:  # None/0 → fast, no sleeping
-                target = start + (off / bytes_per_sec) / self.pacing
-                delay = target - time.monotonic()
+                frame_dt = (len(chunk) / bytes_per_sec) / self.pacing
+                now = time.monotonic()
+                if now - next_due > max(0.25, frame_dt * 4):
+                    # Consumer paused (e.g. pause/resume); re-anchor clock instead
+                    # of fast-forwarding the entire paused gap.
+                    next_due = now
+                next_due += frame_dt
+                delay = next_due - now
                 if delay > 0:
                     time.sleep(delay)
 

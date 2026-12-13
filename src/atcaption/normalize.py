@@ -31,6 +31,7 @@ _DIGIT_WORDS = {
     "four": "4", "five": "5", "six": "6", "seven": "7",
     "eight": "8", "nine": "9",
 }
+_NONZERO_DIGIT_WORDS = {k: v for k, v in _DIGIT_WORDS.items() if v != "0"}
 _TENS = {
     "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
     "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
@@ -64,9 +65,9 @@ _NW_ALT = "|".join(_NUMBER_WORDS)
 _NUMBER_RUN_RE = re.compile(rf"\b(?:{_NW_ALT})(?:\s+(?:{_NW_ALT}))*\b")
 
 # "twenty-one" style compounds must be space-normalized before run parsing.
-_VALUE_WORDS = sorted(set(_TENS) | set(_TEENS), key=len, reverse=True)
+_TENS_WORDS = sorted(_TENS, key=len, reverse=True)
 _HYPHENATED_TENS_UNITS_RE = re.compile(
-    r"\b(" + "|".join(_VALUE_WORDS) + r")-(" + "|".join(_DIGIT_WORDS) + r")\b"
+    r"\b(" + "|".join(_TENS_WORDS) + r")-(" + "|".join(_NONZERO_DIGIT_WORDS) + r")\b"
 )
 
 
@@ -109,13 +110,18 @@ def _parse_number_run(tokens: list[str]) -> list[str]:
                 buf += _DIGIT_WORDS[tokens[i]]
                 i += 1
             chunks.append({"value": buf, "scale": None})
-        elif tok in _TENS or tok in _TEENS:
-            val = _TENS.get(tok, 0) + _TEENS.get(tok, 0)
-            # Bind a following single digit word as the units place.
-            if i + 1 < n and tokens[i + 1] in _DIGIT_WORDS:
-                val += int(_DIGIT_WORDS[tokens[i + 1]])
+        elif tok in _TENS:
+            val = _TENS[tok]
+            # Bind a following non-zero single digit word as the units place ("twenty five" -> 25).
+            if i + 1 < n and tokens[i + 1] in _NONZERO_DIGIT_WORDS:
+                val += int(_NONZERO_DIGIT_WORDS[tokens[i + 1]])
                 i += 1
             chunks.append({"value": val, "scale": None})
+            i += 1
+        elif tok in _TEENS:
+            # Teens already include the units digit and never bind a following digit
+            # ("twelve five" -> ["12", "5"], "fifteen zero" -> ["15", "0"]).
+            chunks.append({"value": _TEENS[tok], "scale": None})
             i += 1
         elif tok in _SCALES:
             if not chunks:
