@@ -4,7 +4,7 @@ Offline cockpit ATC radio transcriber — training data harnessing pipeline, mod
 
 **Current product model:** Cohere Transcribe 2 Nano LoRA (**v7**, license-clean) on the **CrispASR** runtime (GGUF `q8_0`, 481 MB) with inference-time hotword biasing + deterministic post-normalization. Decision record: PRD §4.3.1.
 
-**Project Docs:** [PRD.md](PRD.md) | [LiveATC Data Harnessing Eng Doc](docs/liveatc-data-harnessing.md)
+**Project Docs:** [PRD.md](PRD.md) | [LiveATC Data Harnessing Eng Doc](docs/liveatc-data-harnessing.md) | [Pi Frontend Requirements](frontend/REQUIREMENTS.md)
 
 ---
 
@@ -51,7 +51,14 @@ atcaption/
 │   └── benchmarks/                         # Frozen held-out gold eval suites, never used for training (gitignored)
         ├── cockpit_e16/                    # 28 San Martin cockpit 3.5mm clips (gold.csv + wavs/ + baselines/)
         └── liveatc_kpao/                   # 20 Dec 7 KPAO LiveATC clips (gold.csv + wavs/ + baselines/)
-├── frontend/                               # PRODUCTION Raspberry Pi pipeline (next stage; see frontend/README.md)
+├── deploy/
+│   └── version.py                          # VERSION manifest generator (git sha, model version, checksums)
+├── frontend/                               # PRODUCTION Raspberry Pi pipeline (see frontend/README.md & frontend/REQUIREMENTS.md)
+│   ├── REQUIREMENTS.md                     # Pi frontend architecture, IPC & implementation task list
+│   ├── ipc/contract.json                   # Single-source-of-truth Unix-socket IPC wire contract
+│   ├── daemon/                             # Dependency-light cockpit daemon (`atcaption-daemon`, `atcaption-harness`)
+│   ├── app/                                # Flutter cockpit kiosk app (`flutter-pi` target)
+│   ├── ui/sample_code.dart                 # Visual design mock
 │   └── tools/
 │       ├── find_airports.py                # Airports near a lat/lon -> hotword overlay file
 │       └── build_airport_index.py          # Build config/airport_coords.csv from OurAirports (public domain)
@@ -74,7 +81,7 @@ atcaption/
   training, export, dataset packaging, teacher backends, eval/audit, and its own CLI (`atcaption-train`).
   The dependency runs **one way only** — `atcaption-train` imports the shared `atcaption` package; the
   shared package never imports `training/`. Install it editable into each dev venv (see below).
-- **`frontend/`** is the **next-stage** Raspberry Pi production pipeline (see its README).
+- **`frontend/`** is the Raspberry Pi production pipeline (`frontend/daemon/`, `frontend/app/`, `frontend/ipc/`; see [frontend/README.md](frontend/README.md) and [frontend/REQUIREMENTS.md](frontend/REQUIREMENTS.md)).
 - **`releases/model/`** holds the final deployable GGUF that production consumes.
 
 ### Training vs. Eval Separation
@@ -88,11 +95,11 @@ atcaption/
 - **macOS** (Apple Silicon) with **`ffmpeg`** and **`uv`** installed (`ffmpeg` is used to decode `.mp3`/`.wav` audio streams to 16 kHz mono).
 - **Python 3.11** (managed automatically by `uv`).
 
-Two environments, because the Whisper teacher stack and the Cohere product stack need incompatible `transformers` major versions (core pin is `>=4.45,<5`). Each env gets **both** repo packages: the shared `atcaption` runtime and the dev-only `atcaption-training` pipeline (`training/` → the `atcaption-train` CLI):
+Two environments, because the Whisper teacher stack and the Cohere product stack need incompatible `transformers` major versions (core pin is `>=4.45,<5`). The root workspace ([pyproject.toml](pyproject.toml)) has three members (`atcaption`, `training/` → `atcaption-training`, and `frontend/daemon/` → `atcaption-daemon`); `.venv` installs all three, while `.venv-cohere` gets the shared `atcaption` runtime and `atcaption-training`:
 
 ```bash
-# .venv — main pipeline (Silero VAD, faster-whisper teacher, audit UI, packager; transformers 4.x).
-# --all-packages installs BOTH workspace packages (shared runtime + training CLI).
+# .venv — main pipeline + daemon (Silero VAD, faster-whisper teacher, audit UI, packager, cockpit daemon; transformers 4.x).
+# --all-packages installs all workspace packages (shared runtime, training CLI, and cockpit daemon).
 uv sync --python 3.11 --all-packages
 
 # .venv-cohere — Cohere product stack (transformers 5.x): LoRA training + CrispASR/cohere eval.
@@ -138,8 +145,8 @@ there is dev-only: none of it ships to the Pi.
 
 The production STT path runs the **v7** GGUF on the **CrispASR** runtime with inference-time
 hotword biasing and deterministic post-normalization. This is the stack the Raspberry Pi
-frontend (`frontend/`) will drive; on the desktop it is exercised through `atcaption transcribe`
-(or `eval --backend crispasr`).
+daemon (`frontend/daemon/`) drives via `crispasr --server`; on the desktop it can also be exercised
+in batch mode through `atcaption transcribe` (or `atcaption-train eval --backend crispasr`).
 
 **The full hotword stack is three vocabulary files** (repeatable `--hotwords-file`; the backend
 concatenates them). All are generic — no benchmark leakage — so evals stay comparable:
@@ -162,7 +169,7 @@ uv run atcaption transcribe --backend crispasr \
   --hotwords-file config/atc_hotwords.txt \
   --hotwords-file config/aircraft_airlines_hotwords.txt \
   --hotwords-file /tmp/airports_overlay.txt \
-  --beam-size 1 --transcript-mode clean --post-normalize \
+  --beam-size 1 --post-normalize \
   --manifest training/staging/segments_manifest.csv
 ```
 
@@ -195,10 +202,7 @@ plateaued at KPAO 42.9% / E16 27.6%, and the `jeffreysuu` teacher reached 35.7% 
 yet met) is tracked in PRD §5.
 
 ## Next Milestones (In Progress)
-1. **Raspberry Pi 5 Frontend (`frontend/`)** — Build the live cockpit pipeline: USB audio capture →
-   CrispASR (`releases/model/model-q8_0.gguf`) + hotword overlays → degeneration guard →
-   post-normalize → regex highlighter → kiosk UI. Verify the ~2–4 s per 5 s clip projection on
-   physical ARM64 hardware (PRD §6, Milestone 2).
+1. **Raspberry Pi 5 Frontend (`frontend/`)** — The cockpit daemon (`frontend/daemon/`), IPC contract (`frontend/ipc/contract.json`), and test harness (`atcaption-harness`) are built; next are the Flutter kiosk UI (`frontend/app/`), `atcaption doctor` + `dev.sh`, and physical ARM64 bring-up to verify the ~2–4 s per 5 s clip projection (PRD §6, Milestone 2).
 2. **Training Data Expansion** — Grow from the current 67.5 min (v7) toward the 5–10 h sweet spot
    with real in-flight headset-tap audio (keep every release license-clean / LDC-free).
 3. **Quality Push on KPAO** — KPAO tower/ground number talk is the top remaining error cluster

@@ -4,7 +4,7 @@
 **Scope:** Production frontend running on the Raspberry Pi 5 (Flutter UI + local STT service integration)
 **Status:** Draft v6 — all decisions resolved 2026-12-11 (see §14); flutter-pi runtime adopted; CrispASR server mode verified as the warm-model residency mechanism (Q11); dev-machine emulation + one-command Pi deployment specified; detailed implementation task list added (§15); ready for build kickoff
 **Related Docs:** [../PRD.md](../PRD.md) | [README.md](README.md) | UI mock: [ui/sample_code.dart](ui/sample_code.dart)
-**Last Updated:** 2026-12-11
+**Last Updated:** 2026-12-12
 
 ---
 
@@ -69,7 +69,7 @@ The production app implements the same layout with real data instead of the simu
 - **Settings button** — opens the settings sheet (§4).
 
 **Center — transcript feed (the core of the app):**
-- Reverse-chronological… actually chronological top-to-bottom feed of transmission cards,
+- Chronological top-to-bottom feed of transmission cards,
   auto-scrolling to the newest message; user can scroll back freely.
 - Each message card shows:
   - UTC timestamp (`HH:MM:SSZ`, monospace).
@@ -164,7 +164,7 @@ milestone; auto-scroll remains as default feed behavior without a user-facing to
 dimmer, night/NVG red-accent mode, auto-scroll toggle.
 
 **Behavior requirements:**
-- Changes to font size apply instantly, UI-only.
+- Changes to font size apply instantly to the feed (persisted in the unified daemon settings store per B1 / §7.2).
 - Changes to location, hotword radius, callsign, or squelch threshold must propagate
   to the STT daemon (hotword overlay rebuild / highlight rules / gate tuning) — see
   §7 command contract.
@@ -283,7 +283,7 @@ the transcriber backend to server mode (§6.1).
 ### 7.1 IPC contract — **finalized 2026-12-11**
 Transport: **Unix domain socket**, newline-delimited JSON (simplest; gRPC optional later). Implemented with pure `dart:io` on both sides — no native plugins, per the §2 plugin policy.
 
-**Single source of truth:** [`ipc/contract.json`](ipc/contract.json) (frame definitions + golden samples). Implementations: `daemon/src/atcaption_daemon/ipc/contract.py` (45 tests green) and `app/lib/ipc/contract.dart` (mirror test suite; runs once the Flutter SDK is installed). Wire conventions: envelope `{"v": 1, "type": …}`; event/command type spaces disjoint; **encoders omit null-valued fields** (missing optional field = null); decoders ignore unknown fields; strict `bool` (never 0/1); `utc_start` is ISO-8601 UTC with `Z`.
+**Single source of truth:** [`ipc/contract.json`](ipc/contract.json) (frame definitions + golden samples). Implementations: `daemon/src/atcaption_daemon/ipc/contract.py` (41 tests green) and `app/lib/ipc/contract.dart` (43 contract tests green; 44 total Dart tests). Wire conventions: envelope `{"v": 1, "type": …}`; event/command type spaces disjoint; **encoders omit null-valued fields** (missing optional field = null); decoders ignore unknown fields; strict `bool` (never 0/1); `utc_start` is ISO-8601 UTC with `Z`.
 
 **Events (daemon → UI):**
 | Event | Payload | Purpose |
@@ -307,12 +307,14 @@ Transport: **Unix domain socket**, newline-delimited JSON (simplest; gRPC option
 | `get_state` | — | Snapshot for UI reconnect (current settings, recent messages buffer) |
 
 ### 7.2 Shared settings store
-Daemon owns a settings file (JSON, e.g. `/var/lib/atcaption/settings.json` or XDG config
+Daemon owns a single unified settings file (atomic JSON, e.g. `/var/lib/atcaption/settings.json` or XDG config
 path) holding: location, radius, callsign, squelch threshold, logging toggle, audio
-device. UI-only prefs (font size) live in a small JSON file written with `dart:io` —
-**not** `shared_preferences` (a native plugin unsupported by flutter-pi, §2 plugin
-policy) — or are unified into the daemon's settings file; decide during build. Writes
-are atomic; the app must tolerate power loss between writes.
+device, and font size (per **B1**, §14 Q12). The UI reads settings via `get_state`
+and does not maintain a separate `shared_preferences` or local settings file
+(`shared_preferences` is a native plugin unsupported by flutter-pi, §2 plugin
+policy; persisting UI font-size slider changes back to the daemon will add a
+`set_font_size` command in P3). Writes are atomic; the app must tolerate power
+loss between writes.
 
 ### 7.3 Audio source abstraction (enables full-pipeline emulation)
 
@@ -535,7 +537,7 @@ One release tarball / `dist/` directory containing everything the Pi needs:
 | **Q1** | **Silence gating:** Silero VAD vs. energy gate. PRD §2.1 measured Silero-in-front-of-CrispASR as *worse* (WER ↑, throughput ~½). | ✅ **RESOLVED** — energy gate (§6.3), with a user-adjustable **squelch threshold** setting (§4 #6) to mitigate engine noise; gating stays pluggable |
 | **Q2** | **Audio hardware:** USB sound card vs. ADC-capable HAT (Pi 5 has no analog input). | ✅ **RESOLVED** — support both; hardware-agnostic via configurable ALSA capture device |
 | **Q3** | **GPS:** hardware planned, or manual-only? | ✅ **RESOLVED** — GPS HAT planned (NMEA/UART); manual airport-code entry must work fully without GPS; fix takes priority when valid |
-| **Q4** | **Settings scope:** include the mock's extra controls? | ✅ **RESOLVED** — the four requested settings + ownship callsign only; dimmer, night-red mode, auto-scroll toggle out of scope |
+| **Q4** | **Settings scope:** include the mock's extra controls? | ✅ **RESOLVED** — the six settings in §4 (four initial + ownship callsign + gate squelch threshold); dimmer, night-red mode, auto-scroll toggle out of scope |
 | **Q5** | **Architecture:** daemon owns audio + inference; Flutter is a thin IPC client (§7)? | ✅ **RESOLVED** — confirmed |
 | **Q6** | **Diagnostic retention/export policy** (§9)? | ✅ **RESOLVED** — rolling cap (≈ last 2 flight-hours or 512 MB, whichever first), USB export |
 | **Q7** | **Pause semantics:** stop capture, stop inference, or freeze display only? | ✅ **RESOLVED** — pause everything: capture and inference both stop; transmissions during pause are lost |
@@ -564,7 +566,7 @@ benchmark scoring (`training/benchmarks/cockpit_e16`, `liveatc_kpao`).
 
 Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q12/Q13).
 
-### Task status (updated 2026-12-11)
+### Task status (updated 2026-12-12)
 
 | Phase | Progress | Detail |
 | --- | --- | --- |
@@ -576,7 +578,7 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 | P5 Pi packaging | 0/7 | ARM64 bundle path already proven by P0.1 |
 | P6 Ground tests | 0/8 | needs Pi hardware |
 
-**Test totals: 142 Python (daemon) + 44 Dart (UI) — all green.**
+**Test totals: 268 Python (daemon) + 44 Dart (UI) — all green.**
 
 ### P0 — Foundations & toolchain
 
@@ -584,7 +586,7 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 | --- | --- | --- | --- | --- |
 | P0.1 | ✅ | **Pin the Flutter SDK** to a version `flutterpi_tool` (0.13.0) supports; record the pin (e.g. FVM config + `deploy/README.md`); do not chase latest stable (§2) — **done: Flutter 3.47.9 via fvm, `frontend/app/.fvmrc`** | §2 | A hello-world Flutter app produces an ARM64 bundle + AOT snapshot on macOS via `flutterpi_tool build` — **verified: `build/flutter-pi/pi5-64/`, ELF aarch64** |
 | P0.2 | ✅ | **Repo scaffolding:** `frontend/daemon/` (Python package), `frontend/app/` (Flutter project), `deploy/` (builder, `install.sh`, `push.sh`); `src/atcaption` stays the shared package — **done: daemon package + Flutter project + `deploy/version.py`; `install.sh`/`push.sh` land with P5** | §13 | Tree matches §13 deliverable layout; daemon entrypoint runs `--help` from a clean checkout |
-| P0.3 | ✅ | **IPC contract as shared code:** one schema file (events `transcript.partial/final`, `status`, `diagnostics`; commands `set_location`, `set_hotword_radius`, `set_squelch`, `set_callsign`, `set_logging`, `pause`, `resume`, `get_state`) with a wire `version` field; typed models on the Python and Dart sides — **done: `frontend/ipc/contract.json` (+`state`/`ack`); Python 45 tests, Dart 44 tests, same golden samples** | §7.1 | Both sides parse identical sample frames; parse/encode unit tests on both sides pass |
+| P0.3 | ✅ | **IPC contract as shared code:** one schema file (events `transcript.partial/final`, `status`, `diagnostics`; commands `set_location`, `set_hotword_radius`, `set_squelch`, `set_callsign`, `set_logging`, `pause`, `resume`, `get_state`) with a wire `version` field; typed models on the Python and Dart sides — **done: `frontend/ipc/contract.json` (+`state`/`ack`); Python 41 tests, Dart 43 contract tests (44 total Dart), same golden samples** | §7.1 | Both sides parse identical sample frames; parse/encode unit tests on both sides pass |
 | P0.4 | ✅ | **VERSION manifest:** generated at staging time (git sha, model version, checksums); consumed by `doctor` and the UI diagnostics corner — **done: `deploy/version.py`** | §12.3, §11.4 | Staging script emits it; `doctor` and UI read it |
 | P0.5 | ✅ | **Settle build-time decisions B1–B9** (table below); record outcomes in §14 — **done: Q12/Q13 recorded** | §7.2, §8, §5 | §14 extended; no task below is blocked by an open question |
 
@@ -602,7 +604,7 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 > `state` + `ack` frame types and the null-omission convention; §7.1 updated).
 > Python implementation + tests green; Dart mirror (`frontend/app/lib/ipc/contract.dart`)
 > **compiles clean (`flutter analyze`: no issues) and passes its golden-sample
-> suite** — 43 Dart tests + 45 Python tests against the same samples.
+> suite** — 43 Dart contract tests + 41 Python tests against the same samples.
 > **P0.4 ✅** — `deploy/version.py` emits the VERSION manifest (git sha/dirty, model
 > v7 derived from `train_summary.json`, optional checksums; `--stdout` for scripts).
 > **P0.5 ✅** — B1–B9 adopted as proposed (§14 Q12); B10 dependency strategy resolved
@@ -610,7 +612,7 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 
 ### P1 — Daemon core (all testable on macOS)
 
-> **P1 progress (2026-12-11).**
+> **P1.1–P1.8 progress notes (2026-12-11; P1.9–P1.13 notes are inline in the table below).**
 > **P1.1 ✅** — `AudioSource` seam + `FileReplaySource`: uniform 30 ms s16le
 > frames; WAV ingest with resample + downmix (8/16/24/32-bit, any rate/channels —
 > pure stdlib); 1×/fast/N× pacing; multi-file concatenation + inter-file gap pads;
@@ -636,7 +638,7 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 > duration, backend}`; per-request wall-clock latency hook; error mapping
 > (`InferenceError` for HTTP errors incl. the server's `{error:{message,type}}`
 > shape, `InferenceTimeout`, `ServerUnavailable` for refused/reset connections —
-> the reset case found live when the server died mid-response). 11 tests against
+> the reset case found live when the server died mid-response). 10 tests against
 > a multipart-capturing fake server. **Live-verified**: two consecutive 5.8 s clips
 > at 0.22 s → 0.13 s with identical text (**no reload between requests**), and the
 > server path matches the vendored CLI batch output on the fixture clip.
@@ -666,15 +668,14 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 > defaults + `corrupt`/`last_load_error` flags for the §9 diagnostics event;
 > atomic save tmp→fsync→`os.replace`→dir-fsync with tmp cleanup on failure;
 > 14 tests incl. rename-failure (power-loss) simulation and roundtrips.
-> Daemon suite total: **142 tests green**.
 
 | ID | Status | Task | Ref | Done when |
 | --- | --- | --- | --- | --- |
 | P1.1 | ✅ | **`AudioSource` seam + `FileReplaySource`:** interface (open/start/stop, 16 kHz mono s16le frame emission); WAV ingest with resample; pacing at 1× wall-clock and `fast`/multiplier; `--source file:<path>` | §7.3, §11.2 | A test WAV streams frames at both paces through the interface; resampling verified on a non-16 kHz input |
 | P1.2 | ✅ | **Energy gate + utterance segmentation:** RMS per ~30 ms frame; threshold + min speech duration (~300–600 ms) + trailing hangover (~400 ms); pluggable `Gate` interface; emits utterance segments with UTC start; squelch threshold adjustable at runtime | §6.3 | Synthetic tests (speech + silence + engine-noise pads) open/close gates correctly; `set_squelch` changes behavior live |
-| P1.3 | ✅ | **`crispasr --server` supervisor:** spawn child (`-m model.gguf -l en --port …`), poll `/health`, wait-ready, restart with backoff on death, request timeouts, clean shutdown; status events on state changes — **done: `stt/supervisor.py`; 12 tests incl. real SIGKILL recovery; ready timing logged** | §6.1 | `kill -9` on the server mid-session recovers automatically without daemon restart; ready-to-transcribe logged with timing — **verified live (`tools/demo_server.py`)** |
-| P1.4 | ✅ | **Server-mode transcriber backend:** `POST /inference` multipart (`file`, `hotwords`, `hotwords_boost`, `beam_size=1` **always explicit**, `language=en`); parse `{text, segments, duration}`; per-request timing hooks; replaces the per-clip CLI path inside the daemon (old backend kept for batch use only) — **done: `stt/server_backend.py`; WAV-wraps gate PCM; 9 tests** | §6.1, §6.5 | Fixture clips transcribe via the server path matching vendored CLI batch output on spot checks; no model reload observable between requests — **verified live (`tools/demo_server.py`)** |
-| P1.5 | ✅ | **Hotword stack manager:** layers — `atc_hotwords.txt`, `aircraft_airlines_hotwords.txt`, airport overlay, ownship callsign boosted (B2); rebuild on location/radius/callsign change **without interrupting in-flight inference**; new overlay applies from the next segment; assigns `hotword_overlay_id` for diagnostics — **done: `hotwords/stack.py`; atomic snapshot swap; version + overlay_id on every stack** | §8 | Radius change → updated hotword payload on the next `/inference` request; overlay id present in diagnostic JSONL — **payload/ids verified (JSONL recording lands with P2)** |
+| P1.3 | ✅ | **`crispasr --server` supervisor:** spawn child (`-m model.gguf -l en --port …`), poll `/health`, wait-ready, restart with backoff on death, request timeouts, clean shutdown; status events on state changes — **done: `stt/supervisor.py`; 13 tests incl. real SIGKILL recovery; ready timing logged** | §6.1 | `kill -9` on the server mid-session recovers automatically without daemon restart; ready-to-transcribe logged with timing — **verified live (`tools/demo_server.py`)** |
+| P1.4 | ✅ | **Server-mode transcriber backend:** `POST /inference` multipart (`file`, `hotwords`, `hotwords_boost`, `beam_size=1` **always explicit**, `language=en`); parse `{text, segments, duration}`; per-request timing hooks; replaces the per-clip CLI path inside the daemon (old backend kept for batch use only) — **done: `stt/server_backend.py`; WAV-wraps gate PCM; 10 tests** | §6.1, §6.5 | Fixture clips transcribe via the server path matching vendored CLI batch output on spot checks; no model reload observable between requests — **verified live (`tools/demo_server.py`)** |
+| P1.5 | ✅ | **Hotword stack manager:** layers — `atc_hotwords.txt`, `aircraft_airlines_hotwords.txt`, airport overlay, ownship callsign boosted (B2); rebuild on location/radius/callsign change **without interrupting in-flight inference**; new overlay applies from the next segment; assigns `hotword_overlay_id` for diagnostics — **done: `hotwords/stack.py`; atomic snapshot swap; version + overlay_id on every stack** | §8 | Radius change → updated hotword payload on the next `/inference` request; overlay id present in diagnostic JSONL — **payload/ids verified (JSONL recording landed and verified in P1.11)** |
 | P1.6 | ✅ | **Airport overlay generator in the daemon:** reuse `airports.py` (`load_airport_index`, `find_airports_near`, `hotword_phrase`); nm support (B5); ident→centroid lookup + validation for the `set_location` command — **done: `hotwords/overlay.py`; mirrors find_airports.py incl. heliport-excluding type filter** | §8, §4 #3 | Unit tests against `airport_coords.csv`: given ident + radius (nm), expected airports appear, Title-Cased; invalid idents rejected — **9 tests vs real index (KPHF/KSFO areas)** |
 | P1.7 | ✅ | **Output pipeline wiring:** `guard_transcript` + `post_normalize_transcript` on finals (partials per B4); deterministic end-to-end — **done: `pipeline/output.py`; B4 split (guard partials, guard+normalize finals)** | §6.5 | Golden test: fixture transcripts through the daemon pipeline equal the batch pipeline's output — **parity tests vs direct shared-module calls + pinned goldens (7 tests)** |
 | P1.8 | ✅ | **Settings store:** daemon-owned JSON (location, radius_nm, callsign, squelch, logging, audio device, + font size per B1); atomic writes (tmp + fsync + rename); load-at-start; corrupt file → defaults + `diagnostics` event — **done: `settings/`; tmp→fsync→rename→dir-fsync; corrupt/wrong-version → defaults + flag for §9 diagnostics** | §7.2, §10 | SIGKILL during write leaves old-or-new file, never corrupt; settings restored at boot — **rename-failure simulation test; roundtrip tests** |
@@ -682,7 +683,7 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 | P1.10 | ✅ | **Pause/resume (pause-everything):** stop capture + gate + inference; in-flight request handling per B7; `status` → `paused`; resume restores capture — **done: `runtime.py` (`DaemonRuntime`: capture + inference worker threads; pause flushes the open utterance, in-flight request finishes, queued segments drain, then park)** | §3.1, Q7 | Integration test: pause mid-transmission behaves per B7; badge/`status` events correct — **20 runtime tests incl. B7 mid-transmission pause; live e2e: real model transcribed a 5.8 s clip over the socket (97 ms latency)** |
 | P1.11 | ✅ | **Diagnostic logging (gated, default off):** WAV segments of gated speech + JSONL transcript lines `{utc_start, text_final, latency_ms, model_version, hotword_overlay_id, settings_snapshot_hash}` + event log (device errors, clipping, restarts); rolling cap ≈ 2 flight-hours / 512 MB; recording-indicator event to UI — **done: `diaglog.py` (`DiagnosticRecorder`: `wave`-written segments named by utterance-start UTC, transcripts/events JSONL flushed per line, oldest-first prune under BOTH caps, resume accounting across restarts) wired into the runtime (segment at submit, final at emit with the §9 field set + `audio_file` correlation; every `diagnostics` frame funneled to the log AND the daemon console; `settings_snapshot_hash` = sha256[:12] of the settings dict; degraded warn-diagnostic when the root is unwritable)** | §9 | Toggle on → capped logs appear under `/var/lib/atcaption/logs` (or configured path); toggle off → writes stop; indicator event fires — **live-verified with the real STT stack: segment WAV (3.99 s gated utterance from a 6.5 s padded asset), transcript line with golden text + `e5296f7+model-q8_0.gguf` + hash + audio correlation, full event lifecycle; toggle-on/off between utterances proven in-process (17 tests)** |
 | P1.12 | ✅ | **`AlsaLiveSource`:** capture via B3 mechanism (proposed: `arecord` subprocess — pure stdlib, ALSA userland present on Pi OS; `sounddevice` fallback if gap handling demands); configurable device; 16 kHz mono s16le; level/clipping monitoring → `diagnostics` events; dropout logging — **done: `audio/alsa.py` (fixed-argv `arecord -q -t raw -f S16_LE -r 16000 -c 1 -D <dev>`; byte-exact frame re-emission; pause = pipe fills, child blocks (Q7 for free); bounded transparent restarts with healthy-stream budget reset; stderr watcher → overrun warns + retained tail for error messages; peak-sample clipping monitor (throttled warn, dBFS); `AudioSource.diagnostics_hook` seam → runtime funnel; device from `--source alsa:<dev>` → `settings.audio_device` → `default`)** | §5, §12.4 | Captures cleanly from a USB sound card on the Pi test box; dropouts/clipping logged as events — **mechanism proven by 11 tests against a fake `arecord` (byte-exact PCM, restart/resume, budget exhaustion, open-failure stderr, overrun + clipping diagnostics, hook-error resilience); missing-`arecord` host fails honestly with an actionable error (live-checked on macOS); Pi hardware verification pending the test box** |
-| P1.13 | ✅ | **GPS source (software-ready):** NMEA (GGA/RMC) parse from serial device; valid fix authoritative over manual airport code; simulated NMEA feed for tests; **no-GPS path must work fully unchanged** (Q3) — **done: `gps.py` (checksum-verified GGA/RMC parse, any talker; fix validity = GGA quality ≥ 1 ∧ RMC-not-V ∧ sane non-null-island coords; `SerialNmeaFeed` via `os.open`+`termios`/`tty` raw mode — no pyserial (§12.4) — with silence watchdog; `ListNmeaFeed`/`FileNmeaFeed` simulated feeds; **overlay churn rule (decided 2026-12-11): rebuild only after moving ≥ `radius − 5` nm since the last build (radius clamps 20–100 → threshold 15–95), inaccurate/missing fix → never update, overlay holds; `set_location` = manual override (latest-wins) until GPS moves past the threshold and reclaims; radius/callsign changes rebuild at the effective (GPS) position; `state.settings.location_source` = gps/manual/none; settings: `gps_device`/`gps_baud`, CLI `--gps-device`)** | §8 | Unit tests on recorded NMEA sentences; simulated fix updates location + overlay; app functions with source absent — **25 tests: literal recorded sentences (canonical `*47` GGA + companion RMC), checksum/field garbage rejection, coordinate + haversine math, threshold matrix (20→15, 50→45, 100→95), decision matrix; runtime e2e over the simulated feed: bootstrap → 1/10/44.9 nm moves hold the stack → 46 nm rebuilds → manual override holds → GPS reclaims → radius change keeps GPS position → stale/aged fix reports; bogus device degrades to a warn and the daemon lives (live-checked); no-GPS path byte-identical (all pre-existing tests unchanged)** |
+| P1.13 | ✅ | **GPS source (software-ready):** NMEA (GGA/RMC) parse from serial device; valid fix authoritative over manual airport code; simulated NMEA feed for tests; **no-GPS path must work fully unchanged** (Q3) — **done: `gps.py` (checksum-verified GGA/RMC parse, any talker; fix validity = GGA quality ≥ 1 ∧ RMC-not-V ∧ sane non-null-island coords; `SerialNmeaFeed` via `os.open`+`termios`/`tty` raw mode — no pyserial (§12.4) — with silence watchdog; `ListNmeaFeed`/`FileNmeaFeed` simulated feeds; **overlay churn rule (decided 2026-12-11): rebuild only after moving ≥ `radius − 5` nm since the last build (radius clamps 20–100 → threshold 15–95), inaccurate/missing fix → never update, overlay holds; `set_location` = manual override (latest-wins) until GPS moves past the threshold and reclaims; radius/callsign changes rebuild at the effective (GPS) position; `state.settings.location_source` = gps/manual/none; settings: `gps_device`/`gps_baud`, CLI `--gps-device`)** | §8 | Unit tests on recorded NMEA sentences; simulated fix updates location + overlay; app functions with source absent — **26 tests: literal recorded sentences (canonical `*47` GGA + companion RMC), checksum/field garbage rejection, coordinate + haversine math, threshold matrix (20→15, 50→45, 100→95), decision matrix; runtime e2e over the simulated feed: bootstrap → 1/10/44.9 nm moves hold the stack → 46 nm rebuilds → manual override holds → GPS reclaims → radius change keeps GPS position → stale/aged fix reports; bogus device degrades to a warn and the daemon lives (live-checked); no-GPS path byte-identical (all pre-existing tests unchanged)** |
 
 ### P2 — Harness, doctor, dev launch (§11)
 
@@ -706,8 +707,8 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 | P3.5 | **Transcript feed:** chronological cards, auto-scroll-to-newest with free scrollback, `LIVE STREAM` indicator with in-place partial updates, message list capped ~200 in memory, smooth under partial cadence (≥ 30 fps) | §3.1, §10 | Production-cadence partial streaming shows no jank; cap/eviction verified in a long session |
 | P3.6 | **Message card + entity highlighting:** UTC `HH:MM:SSZ` monospace, ownship badge, port the mock's `_buildRichTranscriptText` regexes (callsign → amber; runway/heading/squawk/altimeter/frequencies/altitudes → sky) | §3.2, §3.1 | Fixture transcript renders with mock-identical highlighting |
 | P3.7 | **Responsive landscape layout:** compact mode when `MediaQuery` height < ~500 px; header/footer compaction; scrollable settings sheet; ≥ 48 px touch targets at 800×480; **no DPR 1.0 assumption** — verify with flutter-pi pixel-ratio override (issue #495 fix) at DPR ≈ 2.24 | §3.5 | Layout verified at 800×480 and 1280×800, both DPRs (emulated on Mac) |
-| P3.8 | **Settings sheet (six settings):** font-size slider (18–34, live apply), location input with airport-index validation + inline error, radius (50 nm default, 10–200), diagnostics toggle (off), ownship callsign, squelch slider (+ calibrate action if B-note says in scope); all propagate via IPC | §4 | Each setting round-trips: UI → daemon → persistence → reboot restore |
-| P3.9 | **UI prefs persistence:** font size stored via `dart:io` JSON (never `shared_preferences`), atomic writes (per B1 storage decision) | §7.2, §2 | Survives restart and abrupt power loss |
+| P3.8 | **Settings sheet (six settings):** font-size slider (18–34, live apply), location input with airport-index validation + inline error, radius (50 nm default, 20–100), diagnostics toggle (off), ownship callsign, squelch slider (+ calibrate action if B-note says in scope); all propagate via IPC | §4 | Each setting round-trips: UI → daemon → persistence → reboot restore |
+| P3.9 | **Unified settings persistence (B1):** font size stored in the daemon's atomic `settings.json` (never `shared_preferences`), adding `set_font_size` to the IPC contract; UI reads via `get_state` | §7.2, §2 | Survives restart and abrupt power loss |
 | P3.10 | **Status/error surfacing:** `status` events drive RX badge + error detail; daemon-crash recovery UX; version string in diagnostics corner | §7.1, §10, §12.3 | Simulated daemon crash → visible recovery state → buffer restored via `get_state` |
 
 ### P4 — Mac full-stack integration & baselines

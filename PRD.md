@@ -1,11 +1,11 @@
 # Product Requirements Document (PRD): ATCaption
 
 **Project:** ATCaption — Cockpit Live ATC Radio Transcriber  
-**Status:** Desktop PoC complete — v7 Cohere model validated on frozen benchmarks; Raspberry Pi hardware build pending  
+**Status:** Desktop PoC complete — v7 Cohere model validated on frozen benchmarks; Pi daemon core + test harness built; Flutter UI & Raspberry Pi hardware build pending  
 **Target Platform:** Raspberry Pi 5 (Desktop-First PoC on Apple Silicon MacBook M5)  
 **Target Budget:** $250 – $500 USD  
-**Related Docs:** [README.md](README.md) | [LiveATC Data Harnessing Eng Doc](docs/liveatc-data-harnessing.md)  
-**Last Updated:** 2026-12-10
+**Related Docs:** [README.md](README.md) | [LiveATC Data Harnessing Eng Doc](docs/liveatc-data-harnessing.md) | [Pi Frontend Requirements](frontend/REQUIREMENTS.md)  
+**Last Updated:** 2026-12-12
 
 ---
 
@@ -56,9 +56,9 @@ General aviation pilots operating in busy airspace (e.g., NorCal Approach, Class
 - **Future Optional Stage (Local LLM Parsing):** Run a compact 3B quantized LLM (e.g., **Qwen 2.5 3B**, **Llama 3.2 3B**, or **Phi-4-mini** via Ollama / `llama.cpp`) to correct residual phonetic errors and structure messy transcripts into scannable flight strips (e.g., `CLEARED TO LAND | RWY 27L | WIND 250@8`).
 
 ### 2.4 Cockpit Display UI
-- Full-screen, distraction-free kiosk interface (`PyQt6` / `Tkinter` or Chromium `--kiosk` web UI) sized for a 5-inch to 7-inch cockpit screen (500+ nits recommended for sunlight legibility).
+- Full-screen, distraction-free kiosk interface (Flutter via `flutter-pi` kiosk; see [frontend/REQUIREMENTS.md](frontend/REQUIREMENTS.md)) sized for a 5-inch to 7-inch cockpit screen (500+ nits recommended for sunlight legibility).
 - Large, high-contrast typography with color-coded badges/highlights for callsigns and numeric clearances.
-- Scrolling reverse-chronological feed of recent transmissions with timestamps.
+- Scrolling chronological feed of recent transmissions with timestamps (auto-scrolling to newest).
 - Day / Night high-contrast display modes.
 - Minimal touch controls suitable for turbulence: hotword-profile switcher (aircraft/facility presets + GPS airport-overlay refresh), clear screen, and pause/mute capture.
 
@@ -126,7 +126,7 @@ flowchart LR
     D --> E["Degeneration Guard + Post-Normalize"]
     E --> F["Python Regex Highlighter"]
     F -.->|"Optional Future Stage"| G["Local 3B LLM (Qwen/Llama/Phi)"]
-    F --> H["Cockpit Kiosk UI (PyQt6 / Chromium)"]
+    F --> H["Cockpit Kiosk UI (Flutter / flutter-pi)"]
     G -.-> H
 ```
 
@@ -136,7 +136,7 @@ flowchart LR
 - **Hotword biasing:** Aho-Corasick logit bias from the vocabulary files in §2.2; case-sensitive (Title Case for proper nouns); optional per-phrase boost (`Name^4.0`, default 2.0).
 - **Voice Activity Detection:** **dataset creation only** (Silero VAD ONNX, VHF-tuned: `VAD_THRESHOLD = 0.45`, `MIN_SPEECH_MS = 600`, `MIN_SILENCE_MS = 350`, `SPEECH_PAD_MS = 180`, `MAX_CLIP_SEC = 15.0`). Not in the inference runtime — measured to worsen WER on the Cohere path, which chunks long audio itself.
 - **Post-Processing:** deterministic transcript post-normalizer (`--post-normalize`: digit/terminology harmonization, idempotent) + default-on **degeneration guard** (repetition-loop truncation; the runtime's own knobs were measured unable to stop these loops) + Python `regex` matcher for tail numbers, altitudes, headings, runways, squawks, and frequencies.
-- **Display UI:** Full-screen kiosk application using **PyQt6 / Tkinter** or **Chromium `--kiosk`** serving a local web UI.
+- **Display UI:** Full-screen kiosk application in **Flutter** running via **`flutter-pi`** (DRM/KMS, no X11/Wayland; see [frontend/REQUIREMENTS.md](frontend/REQUIREMENTS.md)).
 
 ### 4.3 Model Selection & LoRA Fine-Tuning Strategy
 - **Base Model (product):** **`CohereLabs/cohere-transcribe-2.0-nano`** (Apache 2.0), chosen over the original Whisper plan after measured bake-offs (§4.3.1). The 2B Cohere Transcribe 2 variant was evaluated and **ruled out for Pi 5** (too large); Nano at `q8_0` (481 MB) fits the edge budget.
@@ -156,7 +156,7 @@ Measured on the two frozen benchmarks — KPAO (LiveATC tower/ground, 20 clips) 
 | Cohere Nano q8 zero-shot | 64.7% | 40.4% | 83.3% | ~0.13 s |
 | **Cohere Nano v7 LoRA + full hotword stack** | **33.6%** | **10.6%** | **94.4%** | **~0.12–0.14 s** |
 
-- **Quality:** the Whisper line plateaued (best in-house LoRA: 42.9% / 27.6%). The fine-tuned Cohere path reaches **33.6% / 10.6%** — beating even the 6–7 s Whisper *teacher* on both sets — with E16 callsign accuracy at 94.4% and number-error rates down to 15.7–18.8%.
+- **Quality:** the Whisper line plateaued (best in-house LoRA: 42.9% / 27.6%). The fine-tuned Cohere path reaches **33.6% / 10.6%** — beating even the 6–7 s Whisper *teacher* on both sets — with E16 callsign accuracy at 94.4% and E16 number-error rates down to 15.7% (ATC-norm) / 18.8% (raw), while KPAO number-error rate sits at 30.3% (raw).
 - **Speed:** CrispASR greedy inference is ~12× faster than whisper-small.en and ~50× faster than the teacher (0.12–0.14 s vs ~1.6 s / 6–7 s per clip). On Pi 5, the 481 MB `q8_0` model + ~0.7 GB RSS fits with headroom; projected ~2–4 s per 5 s clip on ARM64 CPU (to verify on hardware).
 - **Hotword biasing:** CrispASR supports inference-time Aho-Corasick logit biasing — swappable vocabulary, no retraining — which is what makes the location-aware airport overlays (§2.2) and the aircraft/airline lists possible. Whisper's only conditioning lever (`initial_prompt`) offers no token-level bias and proved unreliable.
 - **Honest trade-off:** zero-shot Cohere Nano is *worse* than zero-shot whisper-small.en on KPAO (64.7% vs 57.1%) — the Cohere path only pays off **after** LoRA fine-tuning + hotwords, whereas the Whisper line was usable out of the box.
@@ -202,7 +202,7 @@ Measured on the two frozen benchmarks — KPAO (LiveATC tower/ground, 20 clips) 
     ```
   - `metadata.csv`: UTF-8 CSV with `file_name` and quoted `transcription` columns (e.g., `train/atc_00001.wav,"Cessna 532SL, Palo Alto Tower, enter right downwind runway 31, altimeter 29.92."`).
   - **Audio Specs:** 16 kHz, mono, 16-bit PCM `.wav`, 1.0–15.0 seconds per clip, peak-normalized to **-1 dBFS** (`0.89` linear peak).
-  - **Single Transmissions Only:** Each `.wav` clip must represent a **single radio transmission** (one PTT key-up, ~2–8s), not a multi-turn conversation, matching Silero VAD segmentation in live cockpit operation.
+  - **Single Transmissions Only:** Each `.wav` clip must represent a **single radio transmission** (one PTT key-up, ~2–8s), not a multi-turn conversation.
   - **No Timestamps:** Omit timestamps from `transcription`; Whisper trains with `<|notimestamps|>` by default.
   - **Text Normalization:** Standardize on digits (`270`, `29.92`, `135.15`), keep US callsigns/fixes consistent, and strip non-speech bracket tags such as `[static]`.
 
@@ -224,7 +224,7 @@ Executed against the frozen KPAO/E16 benchmarks and the 266-clip v5-test split w
 
 ### PoC Go / No-Go Exit Criteria (current v7 status)
 - **Callsign Recognition Accuracy:** target **> 85%** — E16: **94.4% ✅**; KPAO: 40.9% ❌ (real-archive tower/ground audio is the hardest domain; remaining errors cluster on noisy-ground callsign digits).
-- **Numeric Integrity:** target **zero digit transpositions** on critical clearance numbers — ❌ not met (number-error rate 15.7–18.8% with the full hotword stack, down from 25–31%; KPAO number talk remains the top error cluster).
+- **Numeric Integrity:** target **zero digit transpositions** on critical clearance numbers — ❌ not met (E16 number-error rate 15.7% ATC-norm / 18.8% raw with the full hotword stack, down from 25–31%; KPAO number talk at 30.3% raw remains the top error cluster).
 - **Silence / Static Gating:** ✅ no silence hallucinations observed; the Cohere path's failure mode (repetition loops on degraded audio) is contained by the default-on degeneration guard (zero false positives across 266 test clips).
 - **Usability:** 0.12–0.14 s/clip inference (Metal) — ✅ large latency headroom; the Pi 5 CPU figure is pending hardware verification.
 
@@ -236,7 +236,7 @@ Executed against the frozen KPAO/E16 benchmarks and the 266-clip v5-test split w
 - LiveATC dataset slicing/auto-labeling pipeline built and exercised (releases v1 → v7); Cohere Transcribe 2 Nano LoRA trained on MacBook M5, exported to GGUF `q8_0`; validated on frozen KPAO/E16 benchmarks (decision record §4.3.1). The original `whisper-small.en` + `Q5_1` scope was superseded by the measured Cohere bake-off; exit-criteria status in §5.
 
 ### Milestone 1 — Desktop Live-Caption UI & Regex Parser
-- Build the high-contrast cockpit kiosk UI (`PyQt6` or Chromium `--kiosk` web app) on macOS.
+- Build the high-contrast cockpit kiosk UI (Flutter app in `frontend/app/` backed by `frontend/daemon/` over Unix-socket IPC; see [frontend/REQUIREMENTS.md](frontend/REQUIREMENTS.md)) on macOS.
 - Implement Python `regex` entity highlighting for tail numbers, altitudes, headings, runways, squawks, and frequencies.
 - Add hotword profile management (generic + aircraft/airline lists + GPS-generated airport overlays via `frontend/tools/find_airports.py`) and day/night themes; test against live and archived LiveATC streams.
 
@@ -282,4 +282,4 @@ Executed against the frozen KPAO/E16 benchmarks and the 266-clip v5-test split w
 1. **Cockpit Power Verification:** Confirm whether the target aircraft's built-in USB-C PD port supports **5V/5A (27W)** required for full-power Pi 5 operation.
 2. **Headset Connector Type:** Confirm all target seats use dual-plug **PJ-055/PJ-068** (vs. LEMO 6-pin powered connectors requiring a different tap).
 3. **Display Size & Mounting:** Select **5-inch vs. 7-inch** DSI screen based on yoke/panel/glareshield clearance.
-4. **UI Framework:** Choose between **PyQt6** (native lightweight rendering, low RAM) and **Chromium `--kiosk`** (fast web styling/prototyping).
+4. **UI Framework (Resolved):** **Flutter (`flutter-pi`)** selected over PyQt6 and Chromium `--kiosk` so macOS dev and Pi ARM64 deployment share one codebase ([frontend/REQUIREMENTS.md](frontend/REQUIREMENTS.md) §1–§2).

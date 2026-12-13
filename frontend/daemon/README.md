@@ -61,7 +61,7 @@ The IPC wire format's single source of truth is
 # from the repo root — provisions root + training + daemon in one .venv
 uv sync --all-packages
 
-# daemon dry run (P0 skeleton: reports the startup plan)
+# daemon dry run (reports the startup plan)
 uv run atcaption-daemon --dry-run --source file:releases/atc_lora_dataset_v7/test/05b_MzeroA_IFR_demo_enroute_and_arrival_6_00_0013.wav
 
 # tests
@@ -69,7 +69,7 @@ uv run --project frontend/daemon pytest
 
 # headless harness (§11.2): replay a corpus at 1× and dump the §6.4 latency report
 uv run --project frontend/daemon atcaption-harness \
-  ../../releases/atc_lora_dataset_v7/test --pacing 1.0 --latency-out /tmp/latency.jsonl
+  releases/atc_lora_dataset_v7/test --pacing 1.0 --latency-out /tmp/latency.jsonl
 
 # manual smokes (also run under any system python3 ≥ 3.11 — stdlib only)
 ./frontend/daemon/tools/demo_replay.py --pacing 1.0   # gating on a real clip

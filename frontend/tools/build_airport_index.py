@@ -4,12 +4,12 @@ Downloads the public-domain OurAirports dataset (https://ourairports.com/data/,
 "All data is released to the Public Domain"), filters to active US airports,
 derives the radio-spoken name (drops Airport/Airfield/International Airport/
 Municipal Airport/Airpark/... suffixes), and writes the index CSV consumed by
-``scripts/find_airports.py``.
+``frontend/tools/find_airports.py``.
 
 Usage (from the repo root):
 
-    .venv/bin/python scripts/build_airport_index.py
-    .venv/bin/python scripts/build_airport_index.py --extra config/airport_overrides.csv
+    .venv/bin/python frontend/tools/build_airport_index.py
+    .venv/bin/python frontend/tools/build_airport_index.py --extra config/airport_overrides.csv
 
 ``--extra`` appends user-maintained rows (same CSV columns as the output, e.g.
 private strips missing from OurAirports); their spoken_name is derived the same

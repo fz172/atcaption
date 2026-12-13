@@ -1,7 +1,7 @@
 # Latency baseline — dev machine (P2.2, §6.4/§11.2)
 
 **Date:** 2026-12-12 · **Machine:** Apple M5 Pro (macOS, dev machine — *not* a Pi 5)
-**Stack:** crispasr 0.8.58 server mode · `model-q8_0.gguf` (sha256 `8c97dbabdcff2817…`, 504 MB) · atcaption-harness 0.1.0 @ `36c89a1` + P2.2
+**Stack:** crispasr 0.8.58 server mode · `model-q8_0.gguf` (sha256 `8c97dbabdcff2817…`, 481 MiB / 504 MB) · atcaption-harness 0.1.0 @ `36c89a1` + P2.2
 **Corpus:** `releases/atc_lora_dataset_v7/test/` — 266 clips, 1091.5 s audio
 **Command:**
 

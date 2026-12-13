@@ -6,8 +6,8 @@ from `releases/atc_lora_dataset_*` (training datasets).
 
 | File | Role |
 | --- | --- |
-| `model-q8_0.gguf` | **Deployment artifact** — CrispASR GGUF, q8_0 (~481 MB, ~0.7 GB RSS warm). Use this on the Raspberry Pi 5 / desktop. |
-| `model-f16.gguf` | Alternative fp16 GGUF (~918 MB) — only if q8_0 quality is ever insufficient. |
+| `model-q8_0.gguf` | **Deployment artifact** — CrispASR GGUF, q8_0 (~481 MiB / 504 MB, ~0.7 GB RSS warm). Use this on the Raspberry Pi 5 / desktop. |
+| `model-f16.gguf` | Alternative fp16 GGUF (~876 MiB / 919 MB) — only if q8_0 quality is ever insufficient. |
 | `train_summary.json` | Training run record (config, loss, artifact paths as they were at training time). |
 
 ## Provenance
@@ -42,7 +42,7 @@ atcaption transcribe --backend crispasr \
   --hotwords-file config/atc_hotwords.txt \
   --hotwords-file config/aircraft_airlines_hotwords.txt \
   --hotwords-file <airport_overlay.txt> \
-  --beam-size 1 --transcript-mode clean --post-normalize
+  --beam-size 1 --post-normalize
 ```
 
 The Raspberry Pi frontend (`frontend/`) is the production consumer of this artifact.

@@ -47,12 +47,13 @@ incompatible `transformers` major versions:
 - `.venv` — main pipeline (Silero VAD, faster-whisper teacher, audit UI, packager), `transformers` 4.x.
 - `.venv-cohere` — Cohere LoRA training + CrispASR/cohere eval, `transformers` 5.x.
 
-This directory is a uv workspace member, so the main `.venv` gets both packages from
-one command (`--all-packages`); `.venv-cohere` is built manually and installs the
-training package with `--no-deps` so the pinned 5.x stack is not re-resolved:
+This directory is a uv workspace member, so the main `.venv` gets all workspace packages
+(`atcaption`, `atcaption-training`, `atcaption-daemon`) from one command (`--all-packages`);
+`.venv-cohere` is built manually and installs the training package with `--no-deps` so
+the pinned 5.x stack is not re-resolved:
 
 ```bash
-uv sync --python 3.11 --all-packages                              # .venv (both packages)
+uv sync --python 3.11 --all-packages                              # .venv (all workspace packages)
 uv pip install -p .venv-cohere/bin/python -e training/ --no-deps  # .venv-cohere
 ```
 

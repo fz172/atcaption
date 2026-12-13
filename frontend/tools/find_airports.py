@@ -1,7 +1,7 @@
 """Find airports near a location and emit CrispASR hotword boosts.
 
 Queries the airport coordinate index (``config/airport_coords.csv``, built by
-``scripts/build_airport_index.py``) for airports within a radius of a WGS84
+``frontend/tools/build_airport_index.py``) for airports within a radius of a WGS84
 point, nearest first, and optionally writes a ready-to-use hotword file
 (title-cased spoken names, e.g. "Palo Alto" — suffixes like Airport /
 Municipal Airport / International Airport / Airpark are already stripped).
@@ -9,16 +9,16 @@ Municipal Airport / International Airport / Airpark are already stripped).
 Usage (from the repo root):
 
     # list the 10 nearest airports within 30 km of KPAO
-    .venv/bin/python scripts/find_airports.py \
+    .venv/bin/python frontend/tools/find_airports.py \
         --lat 37.4611 --lon -122.1150 --radius-km 30 --top-k 10
 
     # write a hotword file (with per-word boost) for inference
-    .venv/bin/python scripts/find_airports.py \
+    .venv/bin/python frontend/tools/find_airports.py \
         --lat 37.4611 --lon -122.1150 --radius-km 30 --top-k 10 \
         --boost 4.0 --hotwords-out /tmp/kpao_airports.txt
 
     # then plug into inference (generic vocabulary + airport overlay):
-    atcaption eval --backend crispasr --model <gguf> \
+    atcaption-train eval --backend crispasr --model <gguf> \
         --hotwords-file config/atc_hotwords.txt --hotwords-file /tmp/kpao_airports.txt ...
 
 Hotword names are case-sensitive at the runtime (the trie tokenizes the

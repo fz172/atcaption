@@ -15,7 +15,7 @@ releases/*
 releases/model/*
 !releases/model/README.md
 
-# Generated data indexes (rebuild: scripts/build_airport_index.py)
+# Generated data indexes (rebuild: frontend/tools/build_airport_index.py)
 config/airport_coords.csv
 
 # Audio containers (defense-in-depth, in case audio lands outside raw/)

@@ -3,8 +3,8 @@
 **Related Documents:** [PRD.md](../PRD.md) | [README.md](../README.md)  
 **Target Output:** Audited, leakage-free Hugging Face `AudioFolder` dataset (`releases/atc_lora_dataset_v7/` — current license-clean release)  
 **Target Model:** LoRA fine-tuning of `CohereLabs/cohere-transcribe-2.0-nano` (product path, via CrispASR GGUF) — `openai/whisper-small.en` line (v1–v4) retired as product base but `jeffreysuu/whisper-atc-finetuned` remains the auto-labeling teacher; family auto-detected from the base checkpoint (PRD §4.3.1)  
-**Status:** Implemented (Stages 1–6) / Active PoC  
-**Last Updated:** 2026-12-10
+**Status:** Implemented (Stages 1–6) / Desktop PoC Complete  
+**Last Updated:** 2026-12-12
 
 ---
 
@@ -21,7 +21,7 @@ Transform raw, unsegmented audio files downloaded from **LiveATC.net** (`.mp3`) 
 
 ## 2. End-to-End Pipeline Architecture
 
-The pipeline converts long, mostly silent VHF recordings into short, single-transmission audio/text pairs that match how live cockpit audio will be segmented in flight.
+The pipeline converts long, mostly silent VHF recordings into short, single-transmission audio/text pairs for LoRA fine-tuning and held-out evaluation.
 
 ```mermaid
 flowchart TD
@@ -36,7 +36,7 @@ flowchart TD
     S1 -->|"Raw MP3s + Split Manifest"| S2
     S2 -->|"16 kHz Mono Waveform"| S3
     S3 -->|"Single-Transmission WAVs + Staging Manifest"| S4
-    S4 -->|"draft_metadata.csv + Confidence Scores"| S5
+    S4 -->|"drafts/*.csv + Confidence Scores"| S5
     S5 -->|"audited_metadata.csv"| S6
     S6 --> OUT
 ```
@@ -57,10 +57,10 @@ flowchart TD
 | :--- | :--- | :--- | :--- |
 | **1. Source** | **LiveATC.net Archives** | Authentic US FAA VHF feeds; avoids LDC license (`ATC0`) and EU phraseology bias (`ATCO2` / `UWB-ATCC`) | Supplies raw 30-minute MP3 recordings for target airports & facilities |
 | **2. Decode** | **`ffmpeg`** | Handles variable/low-bitrate MP3 headers and channel quirks reliably | Decodes MP3s into uniform mono 16 kHz PCM/float streams |
-| **3. Segment** | **Silero VAD (`onnxruntime`)** | Neural speech detector ignores loud VHF static and detects quiet aircraft; matches live cockpit runtime | Splits continuous streams into single-transmission clips and discards clicks/stuck mics |
+| **3. Segment** | **Silero VAD (`onnxruntime`)** | Neural speech detector ignores loud VHF static and detects quiet aircraft (dataset-creation only) | Splits continuous streams into single-transmission clips and discards clicks/stuck mics |
 | **3. Audio I/O** | **`numpy` & `soundfile`** | Fast array math and strict lossless PCM `.wav` serialization | Peak-normalizes clips to `-1 dBFS` and writes 16 kHz mono 16-bit PCM WAVs |
 | **4. Convert** | **`ct2-transformers-converter`** | Bridges Hugging Face Transformers checkpoints to CTranslate2 `int8` format | One-time conversion of `jeffreysuu/whisper-atc-finetuned` for fast CPU batch inference |
-| **4. Label** | **`faster-whisper`** | High-throughput CTranslate2 Whisper engine with prompt & confidence score support | Runs US-ATC teacher model on each clip to produce `draft_metadata.csv` + log-probs |
+| **4. Label** | **`faster-whisper`** | High-throughput CTranslate2 Whisper engine with prompt & confidence score support | Runs US-ATC teacher model on each clip to produce `drafts/<backend>_<model>.csv` + log-probs |
 | **5. Audit** | **Local Audio/Text Review UI** | Eliminates teacher hallucinations and digit errors before they corrupt LoRA weights | Keyboard-driven replay, inline transcript edit, and approve/reject triage |
 | **5–6. QA** | **Text Normalizer + HF `datasets`** | Guarantees uniform training targets (Whisper teacher line + Cohere product line) and catches packaging defects early | Standardizes formatting and validates `AudioFolder` loadability & zero leakage |
 
@@ -133,13 +133,13 @@ The dataset pipeline is model-agnostic, but the **product** STT path moved from 
     - `language = "en"`, `beam_size = 5`
     - `vad_filter = False` (audio is already VAD-segmented)
     - `condition_on_previous_text = False` (prevents one bad clip from cascading hallucinations into the next clip)
-    - **Facility-specific `initial_prompt`** injected per airport/TRACON (e.g., local airport name, tower/approach callsigns, fixes, common runways, sample N-numbers, and standard FAA phrases like `cleared to land`, `hold short`, `altimeter 29.92`).
+    - **Generic US FAA `initial_prompt`** (`DEFAULT_PROMPT` in `src/atcaption/metadata.py` — standard FAA/CTAF phraseology and sample values; kept airport-agnostic by design so results stay comparable and benchmarks uncontaminated, overridable via `--prompt`).
   - Drop trivial/empty outputs (`len(transcript) < 2`).
   - Capture quality signals (`avg_logprob`, `no_speech_prob`, `compression_ratio`) to guide human triage.
 - **Output:** `training/staging/drafts/<backend>_<model>.csv` adding `backend`, `model_id`, `draft_transcription`, `normalized_transcription`, `avg_logprob`, `no_speech_prob`, `compression_ratio`, `latency_sec`, and `audit_status = pending`.
 
 ### Stage 5 — Human-in-the-Loop Audit & Text Normalization
-- **Input:** `training/staging/draft_metadata.csv` + `training/staging/wavs/*.wav`.
+- **Input:** `training/staging/drafts/<backend>_<model>.csv` + `training/staging/wavs/*.wav`.
 - **Audit Triage Strategy:**
   - **`test/` Split (Mandatory 100% Audit):** Every clip in the 15% held-out test set **must** be manually heard and verified so PoC Go/No-Go metrics (`>85%` callsign accuracy, `0` digit transpositions) measure ground truth rather than teacher bias.
   - **`train/` Split (Prioritized Audit):** Review lowest `avg_logprob` and high `compression_ratio` clips first (highest likelihood of hallucinations), followed by clips containing digits, frequencies, or N-numbers.
@@ -240,7 +240,14 @@ atcaption/
 │   └── benchmarks/                         # Frozen held-out gold eval sets, never used for training (gitignored)
         ├── cockpit_e16/                    # 28 San Martin cockpit clips (gold.csv + wavs/ + baselines/)
         └── liveatc_kpao/                   # 20 Dec 7 KPAO LiveATC clips (gold.csv + wavs/ + baselines/)
-├── frontend/                               # PRODUCTION Raspberry Pi pipeline (next stage; see frontend/README.md)
+├── deploy/
+│   └── version.py                          # VERSION manifest generator (git sha, model version, checksums)
+├── frontend/                               # PRODUCTION Raspberry Pi pipeline (see frontend/README.md & frontend/REQUIREMENTS.md)
+│   ├── REQUIREMENTS.md                     # Pi frontend architecture, IPC & implementation task list
+│   ├── ipc/contract.json                   # Single-source-of-truth Unix-socket IPC wire contract
+│   ├── daemon/                             # Dependency-light cockpit daemon (`atcaption-daemon`, `atcaption-harness`)
+│   ├── app/                                # Flutter cockpit kiosk app (`flutter-pi` target)
+│   ├── ui/sample_code.dart                 # Visual design mock
 │   └── tools/
 │       ├── find_airports.py                # Airports near a lat/lon -> hotword file for inference
 │       └── build_airport_index.py          # Build config/airport_coords.csv from OurAirports (public domain)

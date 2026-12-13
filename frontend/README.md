@@ -1,51 +1,52 @@
-# frontend/ — Raspberry Pi Production Pipeline (next stage)
+# frontend/ — Raspberry Pi Production Pipeline
 
-This directory will hold the **production runtime** that runs on the Raspberry Pi
-5: the live cockpit pipeline that turns headset-tap audio into highlighted ATC
-transcripts. It is the next build stage (PRD Milestone 1–2).
+This directory holds the **production runtime** for the Raspberry Pi 5: the
+cockpit daemon that turns headset-tap audio into normalized, JSONL-streamed
+transcripts and the Flutter kiosk UI that renders them.
 
-> **Requirements:** see [REQUIREMENTS.md](REQUIREMENTS.md) for the Pi frontend
-> requirements (Flutter UI + daemon architecture, settings, audio, diagnostics).
-> It resolves the PRD's UI-framework open decision in favor of Flutter.
+> **Requirements & task tracker:** see [REQUIREMENTS.md](REQUIREMENTS.md) for
+> the architecture, IPC wire contract, design tokens, and P0–P6 task list.
 
-It is deliberately separate from `training/` (dev-time model tuning) and depends
-only on the **shared** `src/atcaption` package + `config/` + the final model in
-`releases/model/`.
+It is deliberately separate from `training/` (dev-time model tuning). The
+daemon declares zero runtime install dependencies and loads only the
+pure-stdlib shared pieces of `src/atcaption` (`normalize`, `degeneration`,
+`airports`) via `atcaption_daemon.shared` (strategy B10 in
+[REQUIREMENTS.md](REQUIREMENTS.md) §14).
 
-## Planned pipeline (PRD §2, §4)
+## Runtime pipeline (REQUIREMENTS §7, PRD §4)
 
-```
-Headset tap -> USB audio (16 kHz mono)
-   -> [energy gate, optional power-save]
-   -> CrispASR (releases/model/model-q8_0.gguf, greedy) + hotword biasing
+```text
+AudioSource (AlsaLiveSource on Pi via arecord / FileReplaySource in dev & CI, 16 kHz mono)
+   -> EnergyGate (configurable squelch; no runtime VAD — CrispASR chunks internally)
+   -> supervised crispasr --server (releases/model/model-q8_0.gguf, warm in RAM)
+      + POST /inference (beam_size=1 + four-layer hotword stack)
    -> degeneration guard (repetition-loop truncation)
    -> post-normalize (ATC digits, idempotent)
-   -> regex highlighter (tail numbers, altitudes, runways, squawks, freqs)
-   -> kiosk UI (Flutter, see REQUIREMENTS.md)
+   -> AF_UNIX JSONL IPC (frontend/ipc/contract.json)
+   -> Flutter kiosk UI (frontend/app/, flutter-pi on Pi / macOS in dev)
+      + regex entity highlighter (tail numbers, altitudes, runways, squawks, freqs)
 ```
 
-## What it reuses from the shared package
+## What it reuses from the shared package (`B10`)
 
-| Concern | Shared code |
+| Concern | Shared code (loaded via `atcaption_daemon.shared`) |
 | --- | --- |
-| STT engine | `atcaption.transcribers.crispasr_backend` (+ `atcaption.transcribers.degeneration` guard) |
-| Hotword biasing | `create_transcriber(backend="crispasr", hotwords_files=[...])` |
 | Output post-normalization | `atcaption.normalize.post_normalize_transcript` |
-| Location-aware airport overlays | `atcaption.airports` + `frontend/tools/find_airports.py` |
-| Final model | `releases/model/model-q8_0.gguf` |
+| Degeneration guard | `atcaption.transcribers.degeneration.guard_transcript` |
+| Location-aware airport overlays | `atcaption.airports` (+ `frontend/tools/find_airports.py` logic) |
+| Final model & base vocab | `releases/model/model-q8_0.gguf`, `config/atc_hotwords.txt`, `config/aircraft_airlines_hotwords.txt` |
 
-## Tools already here
+*(Live inference uses `crispasr --server` via `atcaption_daemon.stt` so the model
+stays warm in RAM; `atcaption.transcribers.crispasr_backend` remains for
+one-off batch CLI transcription only.)*
 
-- `tools/find_airports.py` — generate a location-derived airport hotword overlay
-  from a GPS position (K nearest airports -> spoken names).
-- `tools/build_airport_index.py` — (re)build `config/airport_coords.csv` from
-  OurAirports (public domain). Run once per index refresh; the CSV is gitignored.
+## Layout & Status
 
-## Not yet built (next stage)
+- [REQUIREMENTS.md](REQUIREMENTS.md) — requirements, resolved decisions (Q1–Q13, B1–B10), and P0–P6 task tracker.
+- [ipc/contract.json](ipc/contract.json) — single-source-of-truth Unix-socket IPC wire schema and golden samples.
+- [daemon/](daemon/README.md) — `atcaption-daemon` + `atcaption-harness`: **P1 (13/13) and P2.1–P2.2 done** (ALSA + file replay, energy gate, `crispasr --server` supervisor/backend, hotword stack + GPS-driven airport overlay, output pipeline, atomic unified settings, IPC server, pause/resume, diagnostic logging, GPS, headless harness, and §6.4 dev latency baseline).
+- [app/](app/README.md) — Flutter app scaffolded with pinned toolchain (Flutter 3.47.9 + `flutterpi_tool` 0.13.0, ARM64 cross-build verified) and IPC contract mirror (`lib/ipc/contract.dart`); P3 cockpit UI implementation pending.
+- [ui/sample_code.dart](ui/sample_code.dart) — visual design mock for the cockpit screen.
+- `tools/` — `find_airports.py` (location-derived airport hotword overlay from GPS lat/lon) and `build_airport_index.py` (rebuilds `config/airport_coords.csv` from OurAirports).
 
-- Live audio capture + segmentation feeding CrispASR (no runtime VAD — the model
-  chunks internally; PRD §2.1).
-- Regex entity highlighter + kiosk UI.
-- Hotword-profile switching (ownship tail number, facility presets).
-- Pi 5 ARM64 bring-up: CrispASR ships Linux ARM64 CPU builds; verify the ~2–4 s
-  per 5 s clip projection on physical hardware (PRD §6, Milestone 2).
+**Next up (see [REQUIREMENTS.md](REQUIREMENTS.md) §15):** P2.3–P2.6 (`harness regress`, `atcaption doctor`, `dev.sh`, smoke-test fixture WAV), P3 (Flutter cockpit UI), P4 (Mac full-stack integration & soak), and P5–P6 (Pi packaging + ARM64 hardware bring-up and ground tests).
