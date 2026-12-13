@@ -59,6 +59,7 @@ atcaption/
 │   ├── ipc/contract.json                   # Single-source-of-truth Unix-socket IPC wire contract
 │   ├── daemon/                             # Dependency-light cockpit daemon (`atcaption-daemon`, `atcaption-harness`)
 │   ├── app/                                # Flutter cockpit kiosk app (`flutter-pi` target)
+│   ├── fixtures/                           # Post-install smoke-test fixture WAV + manifest (§12.1/§12.2)
 │   ├── ui/sample_code.dart                 # Visual design mock
 │   └── tools/
 │       ├── find_airports.py                # Airports near a lat/lon -> hotword overlay file
@@ -203,7 +204,7 @@ plateaued at KPAO 42.9% / E16 27.6%, and the `jeffreysuu` teacher reached 35.7% 
 yet met) is tracked in PRD §5.
 
 ## Next Milestones (In Progress)
-1. **Raspberry Pi 5 Frontend (`frontend/`)** — The cockpit daemon (`frontend/daemon/`), IPC contract (`frontend/ipc/contract.json`), test harness + regression suite (`atcaption-harness`), environment self-check (`atcaption doctor`), and the full-stack dev launcher (repo-root `./dev.sh`: daemon file-replay + Flutter UI in one command) are built; next are the Flutter kiosk UI (`frontend/app/`), the post-install smoke-test fixture WAV, and physical ARM64 bring-up to verify the ~2–4 s per 5 s clip projection (PRD §6, Milestone 2).
+1. **Raspberry Pi 5 Frontend (`frontend/`)** — The cockpit daemon (`frontend/daemon/`), IPC contract (`frontend/ipc/contract.json`), test harness + regression suite (`atcaption-harness`), environment self-check (`atcaption doctor`), full-stack dev launcher (repo-root `./dev.sh`: daemon file-replay + Flutter UI in one command), and the post-install smoke fixture (`frontend/fixtures/`) are built; next are the Flutter kiosk UI (`frontend/app/`) and physical ARM64 bring-up to verify the ~2–4 s per 5 s clip projection (PRD §6, Milestone 2).
 2. **Training Data Expansion** — Grow from the current 67.5 min (v7) toward the 5–10 h sweet spot
    with real in-flight headset-tap audio (keep every release license-clean / LDC-free).
 3. **Quality Push on KPAO** — KPAO tower/ground number talk is the top remaining error cluster

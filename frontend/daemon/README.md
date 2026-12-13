@@ -48,7 +48,9 @@ src/atcaption_daemon/
   settings/            unified daemon settings store (§7.2/B1: atomic JSON, corrupt→defaults)
 tests/                 pytest suites (contract, shared, audio, gate, stt, hotwords,
                        pipeline, settings, runtime, IPC, diaglog, gps, alsa, harness,
-                       regress, doctor, latency) + committed test assets (tests/assets/atc/)
+                       regress, doctor, dev_sh, fixture, latency) + committed test
+                       assets (tests/assets/atc/; the §12.2 smoke fixture lives in
+                       frontend/fixtures/)
 reports/               latency-baseline-2026-12-13.{md,jsonl} — §6.4 dev baseline (P2.2;
                        the 12-12 baseline is superseded, kept for history)
 tools/
@@ -95,7 +97,7 @@ uv run --project frontend/daemon atcaption-doctor
 
 ## Status
 
-P0 + P1 (13/13) + P2.1–P2.5 done (REQUIREMENTS §15): the full daemon core —
+P0 + P1 (13/13) + P2 complete (P2.1–P2.6; REQUIREMENTS §15): the full daemon core —
 audio seam (ALSA + file replay), energy gate, STT supervisor + server-mode
 backend, hotword stack + GPS-driven airport overlay, output pipeline, settings
 store, IPC server, pause/resume, diagnostic logging (§9), GPS (§8) — plus the
@@ -107,5 +109,8 @@ Pi 5 hardware verification pending), the deterministic regression suite
 quality gate via the frozen shared scorer — green on a clean tree, red on
 injected changes; `--update` re-baselines goldens), and the environment
 self-check (`atcaption doctor`: 9 checks, exit 0 on macOS; every fail path
-proven by synthetic broken environments). **364 tests green.**
-Next: P2.6 fixture WAV.
+proven by synthetic broken environments), the full-stack dev launcher
+(repo-root `../dev.sh`), and the post-install smoke fixture
+(`../fixtures/atc_smoke.wav`, byte-exact golden via the daemon path).
+**366 tests green.**
+Next: P3 Flutter UI.

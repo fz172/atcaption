@@ -36,6 +36,10 @@ config/airport_coords.csv
 # frontend/daemon/tests/assets/atc/README.md for provenance + pad recipe)
 !frontend/daemon/tests/assets/**/*.wav
 
+# Post-install smoke-test fixture (curated, license-clean — see
+# frontend/fixtures/manifest.json for provenance + golden)
+!frontend/fixtures/**/*.wav
+
 # --- Python / tooling ---
 .venv/
 .venv-cohere/

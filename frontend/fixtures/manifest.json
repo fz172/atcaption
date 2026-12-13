@@ -1,0 +1,29 @@
+{
+  "description": "Post-install smoke-test fixture (REQUIREMENTS §12.1/§12.2): one small, deterministic ATC clip that install.sh replays through the daemon path after staging — a transcript event matching 'expected_text' must arrive before the install is declared successful.",
+  "file": "atc_smoke.wav",
+  "sha256": "cae70348ae65ef2837c85325e097cf9cfe508a872a4521aed76d819d45d392ff",
+  "source": {
+    "repo_path": "frontend/daemon/tests/assets/atc/12_Citation_Bravo_landing_St_Louis_10_25_0019.wav",
+    "dataset": "atc_lora_dataset_v7, test split (LDC-free per its README — safe to redistribute)",
+    "selection": "shortest of the 10 committed regression assets (3.71 s total / 2.64 s gated) with WER 0.0 — the same clip dev.sh replays by default; byte-identical copy (sha256 above matches the source asset).",
+    "lead_tail_pads": "included (20 lead / 34 tail frames, noise peak 200 int16 — gate treats pads as silence; see tests/assets/atc/manifest.json)"
+  },
+  "format": {
+    "container": "WAV",
+    "encoding": "s16le",
+    "sample_rate_hz": 16000,
+    "channels": 1,
+    "duration_total_s": 3.71,
+    "duration_gated_s": 2.64
+  },
+  "transcription": "42, climb and maintain 15,000.",
+  "expected_text": "42, climb and maintain 15,000.",
+  "expected_text_note": "Deterministic pipeline golden — the exact wire text the daemon path (EnergyGate defaults → crispasr --server, beam_size=1, base hotword layer boost 2.0 → §6.5 normalization) must emit for this file. Identical to the P2.3 regression golden for the source asset.",
+  "wer_vs_truth": 0.0,
+  "verified": {
+    "date": "2026-12-13",
+    "stack": "crispasr 0.8.58 + model-q8_0.gguf (beam_size=1), EnergyGate defaults (squelch 0.02, min_speech 400 ms, hangover 400 ms, pre-roll 150 ms)",
+    "method": "atcaption-harness frontend/fixtures/atc_smoke.wav --pacing fast --strict (daemon path, §11.2) + tests/test_fixture.py (real-stack gated)",
+    "result": "one final, token-exact match to expected_text, exit 0"
+  }
+}
