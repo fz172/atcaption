@@ -440,8 +440,9 @@ def format_summary(res: HarnessResult, cfg: HarnessConfig) -> str:
             f"max {lat[-1]} ms (submit→final)"
         )
     if res.latency_summary:
-        # P2.2: per-utterance breakdown + §6.4 target comparison.
-        lines.extend(format_summary_section(res.latency_summary, pacing=pace))
+        # P2.2: per-utterance breakdown + §6.4 target comparison. Wall-clock
+        # legs/verdict are only emitted at real-time pacing (see the section).
+        lines.extend(format_summary_section(res.latency_summary, pacing=res.pacing))
     outs = []
     if cfg.events_out is not None:
         outs.append(f"events → {cfg.events_out}")

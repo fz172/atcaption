@@ -115,6 +115,9 @@ def test_summary_stats_and_residency_fields():
     assert s["inference_ms"]["p50"] == 100.0
     assert s["decode_x_rt_p50"] == 50.0
     assert s["audio_sec_total"] == pytest.approx(45.0)
+    # residency legs are inference-based (pace-independent) now
+    assert s["first_inference_ms"] == 800.0
+    assert s["median_inference_ms"] == 100.0
 
 
 def test_summary_empty():
@@ -136,7 +139,7 @@ def test_format_summary_section_reports_and_compares_targets():
     for i in range(5):
         col.record(_row(i, e2e_ms=200.0, inference_ms=150.0, decode_x_rt=33.0))
     s = col.summary()
-    text = "\n".join(format_summary_section(s, pacing="1x"))
+    text = "\n".join(format_summary_section(s, pacing=1.0))
 
     assert "5 utterance(s) @ 1x" in text
     assert "p50 200" in text  # e2e line
@@ -146,13 +149,45 @@ def test_format_summary_section_reports_and_compares_targets():
     assert "within target" in text
     # honest N/A for the missing streaming-partial leg (§11.2)
     assert "N/A" in text and "no streaming partials" in text
+    # residency leg is inference-based (first 150 vs median 150 here)
+    assert "first-utterance inference 150 ms vs median 150 ms" in text
 
 
 def test_format_summary_section_flags_above_target():
     col = LatencyCollector()
     col.record(_row(0, e2e_ms=5000.0, inference_ms=4900.0))
-    text = "\n".join(format_summary_section(col.summary()))
+    text = "\n".join(format_summary_section(col.summary(), pacing=1.0))
     assert "ABOVE" in text
+
+
+def test_format_summary_section_batch_pacing_suppresses_wall_clock_verdict():
+    """Fast/>1× pacing: e2e carries queue dwell → no verdict, honest N/A note.
+
+    The pace-independent legs (inference, decode rate, residency) still print.
+    """
+    col = LatencyCollector()
+    # queue-backlog-shaped numbers: e2e huge, inference small
+    col.record(_row(0, e2e_ms=8000.0, inference_ms=150.0, decode_x_rt=33.0, queue_ms=7800.0))
+    s = col.summary()
+    for pacing in (None, 2.5):
+        text = "\n".join(format_summary_section(s, pacing=pacing))
+        label = "fast" if pacing is None else "2.5x"
+        assert f"{label}" in text
+        assert "N/A at" in text and "--pacing 1.0" in text  # explicit suppression note
+        assert "within target" not in text and "ABOVE" not in text  # no verdict
+        assert "e2e (submit→final" not in text  # wall-clock leg omitted
+        assert "inference (/inference wall)" in text  # pace-independent legs kept
+        assert "×33 realtime" in text
+        assert "first-utterance inference" in text  # residency kept (inference-based)
+
+
+def test_format_summary_section_slow_pacing_keeps_verdict():
+    """≤1× pacing keeps the wall-clock legs + verdict (worker keeps up)."""
+    col = LatencyCollector()
+    col.record(_row(0, e2e_ms=200.0, inference_ms=150.0, decode_x_rt=33.0))
+    text = "\n".join(format_summary_section(col.summary(), pacing=0.5))
+    assert "0.5x" in text
+    assert "within target" in text
 
 
 # ---------------------------------------------------------------------------

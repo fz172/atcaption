@@ -28,6 +28,13 @@ decision, not something this report invents). What IS measured, per utterance:
 when one is attached (opt-in; zero overhead when ``None``). The harness dumps
 the rows as JSONL and prints the summary with the §6.4 comparison.
 
+**Pacing honesty:** the wall-clock legs (e2e, gate timing, §6.4 verdict) are
+only representative at real-time pacing (≤ 1×) — batch/fast pacing lets the
+inference queue accumulate replay backlog and compresses the gate's wall
+time. :func:`format_summary_section` therefore prints the pace-independent
+legs (inference, decode rate, residency) always, and the e2e/gate/verdict
+block only at real-time pacing (an explicit N/A note otherwise).
+
 Pure stdlib — §12.4.
 """
 
@@ -134,6 +141,7 @@ class LatencyCollector:
             return {"n": 0}
         decode = [r.decode_x_rt for r in rows if r.decode_x_rt is not None]
         e2e = [r.e2e_ms for r in rows]
+        inf = [r.inference_ms for r in rows if r.inference_ms is not None]
         return {
             "n": len(rows),
             "audio_sec_total": round(sum(r.audio_sec for r in rows), 1),
@@ -145,44 +153,78 @@ class LatencyCollector:
             "decode_x_rt_p50": round(percentile(decode, 50), 1) if decode else None,
             # §6.1 model-residency overhead: the first utterance pays the
             # step-graph-cache build for its length bucket; compare to median.
+            # Inference-based (not e2e): e2e inverts under batch-pacing queue
+            # backlog, inference wall time is pace-independent.
             "first_e2e_ms": round(e2e[0], 1) if e2e else None,
             "median_e2e_ms": round(percentile(e2e, 50), 1) if e2e else None,  # type: ignore[arg-type]
+            "first_inference_ms": round(inf[0], 1) if inf else None,
+            "median_inference_ms": round(percentile(inf, 50), 1) if inf else None,  # type: ignore[arg-type]
         }
 
 
-def format_summary_section(summary: dict[str, Any], *, pacing: str = "") -> list[str]:
-    """Human-readable §6.4 comparison block for the harness summary."""
+def _pace_label(pacing: float | None) -> str:
+    return "fast" if pacing is None else f"{pacing:g}x"
+
+
+def _ms(v: float | None) -> str:
+    return f"{v:.0f}" if v is not None else "—"
+
+
+def format_summary_section(summary: dict[str, Any], *, pacing: float | None = None) -> list[str]:
+    """Human-readable §6.4 comparison block for the harness summary.
+
+    ``pacing`` is the harness pacing factor (``None`` = batch/fast). The
+    wall-clock legs (e2e, gate, §6.4 verdict) are only honest when capture
+    keeps up with real time (pacing ≤ 1×): faster pacing lets the inference
+    queue accumulate replay backlog (e2e inflates with queue dwell) and
+    compresses the gate's wall time. Batch runs therefore get the
+    pace-independent legs (inference, decode rate, residency) plus an
+    explicit N/A verdict instead of misleading numbers.
+    """
     if not summary or summary.get("n", 0) == 0:
         return ["  latency    : (no utterances recorded)"]
-    e2e = summary["e2e_ms"]
-    lines = [
-        f"  latency    : {summary['n']} utterance(s){' @ ' + pacing if pacing else ''}",
-        f"    e2e (submit→final, §6.4 'after end of transmission'):",
-        f"      min {e2e['min']:.0f} / p50 {e2e['p50']:.0f} / p90 {e2e['p90']:.0f} / max {e2e['max']:.0f} ms",
-    ]
-    if summary["inference_ms"]["p50"] is not None:
-        inf = summary["inference_ms"]
-        gate = summary["gate_ms"]
-        o2f = summary["open_to_final_ms"]
-        dec = summary.get("decode_x_rt_p50")
-        lines += [
-            f"    inference (/inference wall): p50 {inf['p50']:.0f} / p90 {inf['p90']:.0f} ms"
-            + (f" | decode ×{dec:.0f} realtime" if dec else ""),
-            f"    gate (open→close): p50 {gate['p50']:.0f} ms | queue dwell: p50 "
-            f"{summary['queue_ms']['p50']:.0f} ms | gate-open→final: p50 {o2f['p50']:.0f} ms",
-        ]
-    if summary.get("first_e2e_ms") is not None and summary.get("median_e2e_ms"):
+    realtime = pacing is not None and pacing <= 1.0
+    lines = [f"  latency    : {summary['n']} utterance(s) @ {_pace_label(pacing)}"]
+    inf = summary["inference_ms"]
+    dec = summary.get("decode_x_rt_p50")
+    if inf["p50"] is not None:
         lines.append(
-            f"    residency (§6.1): first-utterance e2e {summary['first_e2e_ms']:.0f} ms "
-            f"vs median {summary['median_e2e_ms']:.0f} ms (step-graph cache warm-up shows here)"
+            f"    inference (/inference wall): p50 {_ms(inf['p50'])} / p90 {_ms(inf['p90'])} ms"
+            + (f" | decode ×{dec:.0f} realtime" if dec else "")
         )
-    # §6.4 targets — computed and compared (done-when).
-    target_ms = TARGET_FINAL_AFTER_END_SEC * 1000
-    p90 = e2e["p90"]
-    verdict = "within" if p90 is not None and p90 <= target_ms else "ABOVE"
+    # Residency (§6.1): the first inference pays the step-graph-cache build.
+    # Inference wall time is pace-independent, so this leg is honest at any
+    # pacing (e2e-based residency inverts under batch backlog — don't use it).
+    fi, mi = summary.get("first_inference_ms"), summary.get("median_inference_ms")
+    if fi is not None and mi:
+        lines.append(
+            f"    residency (§6.1): first-utterance inference {_ms(fi)} ms "
+            f"vs median {_ms(mi)} ms (step-graph cache warm-up shows here)"
+        )
+    if realtime:
+        e2e = summary["e2e_ms"]
+        lines += [
+            "    e2e (submit→final, §6.4 'after end of transmission'):",
+            f"      min {_ms(e2e['min'])} / p50 {_ms(e2e['p50'])} / p90 {_ms(e2e['p90'])}"
+            f" / max {_ms(e2e['max'])} ms",
+            f"    gate (open→close): p50 {_ms(summary['gate_ms']['p50'])} ms | queue dwell: p50 "
+            f"{_ms(summary['queue_ms']['p50'])} ms | gate-open→final: p50 "
+            f"{_ms(summary['open_to_final_ms']['p50'])} ms",
+        ]
+        # §6.4 targets — computed and compared (done-when).
+        target_ms = TARGET_FINAL_AFTER_END_SEC * 1000
+        p90 = e2e["p90"]
+        verdict = "within" if p90 is not None and p90 <= target_ms else "ABOVE"
+        lines.append(
+            f"    §6.4 final-after-end: target ≤ {TARGET_FINAL_AFTER_END_SEC:.0f} s (Pi 5 CPU, projected — "
+            f"hardware-unverified) | dev p90 {p90 / 1000:.2f} s → {verdict} target (dev-machine baseline)"
+        )
+    else:
+        lines.append(
+            f"    §6.4 final-after-end: N/A at {_pace_label(pacing)} pacing — e2e carries queue dwell"
+            " and gate wall time is compressed; rerun with --pacing 1.0 for a wall-clock baseline"
+        )
     lines += [
-        f"    §6.4 final-after-end: target ≤ {TARGET_FINAL_AFTER_END_SEC:.0f} s (Pi 5 CPU, projected — "
-        f"hardware-unverified) | dev p90 {p90 / 1000:.2f} s → {verdict} target (dev-machine baseline)",
         "    §6.4 partial cadence: N/A — server mode has no streaming partials (gate-close→final only)",
         f"    §6.4 UI event→display < {TARGET_UI_EVENT_DISPLAY_MS} ms: Flutter side (P3), out of scope here",
     ]
