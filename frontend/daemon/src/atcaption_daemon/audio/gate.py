@@ -27,11 +27,19 @@ from __future__ import annotations
 
 import array
 import math
+import warnings
 from collections import deque
 from dataclasses import dataclass
 from typing import Iterator
 
 from atcaption_daemon.audio.base import SAMPLE_WIDTH
+
+try:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        import audioop as _audioop
+except ImportError:  # pragma: no cover — Python 3.13+ fallback
+    _audioop = None
 
 __all__ = ["EnergyGate", "UtteranceSegment", "rms_normalized"]
 
@@ -41,6 +49,8 @@ def rms_normalized(frame: bytes) -> float:
     n_bytes = len(frame) - len(frame) % SAMPLE_WIDTH
     if n_bytes == 0:
         return 0.0
+    if _audioop is not None:
+        return _audioop.rms(frame[:n_bytes], SAMPLE_WIDTH) / 32768.0
     a = array.array("h")
     a.frombytes(frame[:n_bytes])
     # sum of squares in integer space, then normalize: avoids float overflow
@@ -114,7 +124,7 @@ class EnergyGate:
         self._utter_start = 0  # first frame index of the open utterance
         self._utter_peak = 0.0
         self._utter_voiced = 0
-        self._recent: deque[tuple[int, bytes]] = deque(
+        self._recent: deque[tuple[int, bytes, float]] = deque(
             # Must cover the whole min-speech run + pre-roll: the gate opens
             # only after min_frames consecutive voiced frames, and the
             # utterance must still include the audio from the FIRST voiced
@@ -164,15 +174,15 @@ class EnergyGate:
         voiced = rms >= self._threshold
 
         if self._state == "closed":
-            self._recent.append((idx, frame))
+            self._recent.append((idx, frame, rms))
             if voiced:
                 self._voiced_run += 1
                 if self._voiced_run >= self.min_frames:
                     # Open: the utterance starts at the beginning of the
                     # pre-roll buffer (audio before the first voiced frame).
-                    self._utter = [f for _, f in self._recent]
+                    self._utter = [f for _, f, _ in self._recent]
                     self._utter_start = self._recent[0][0]
-                    self._utter_peak = max(rms_normalized(f) for f in self._utter)
+                    self._utter_peak = max(r for _, _, r in self._recent)
                     self._utter_voiced = self._voiced_run
                     self._silent_run = 0
                     self._state = "open"

@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import datetime
 from typing import Any, ClassVar
 
@@ -153,13 +153,16 @@ class Frame:
     TYPE: ClassVar[str]
 
     def to_dict(self) -> dict[str, Any]:
-        out = {"v": CONTRACT_VERSION, "type": self.TYPE}
+        out: dict[str, Any] = {"v": CONTRACT_VERSION, "type": self.TYPE}
         # Null-valued fields are omitted from the wire (decoders treat a
         # missing field as null); keeps SetLocation's exactly-one-of rule
         # unambiguous on the wire.
-        out.update(
-            {k: v for k, v in asdict(self).items() if k != "type" and v is not None}
-        )
+        for f in fields(self):
+            if f.name == "type":
+                continue
+            val = getattr(self, f.name)
+            if val is not None:
+                out[f.name] = val
         return out
 
 

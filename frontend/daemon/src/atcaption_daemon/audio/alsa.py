@@ -41,9 +41,17 @@ import subprocess
 import sys
 import threading
 import time
+import warnings
 from array import array
 from collections import deque
 from typing import Iterator
+
+try:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        import audioop as _audioop
+except ImportError:  # pragma: no cover — Python 3.13+ fallback
+    _audioop = None
 
 from atcaption_daemon.audio.base import (
     CHANNELS,
@@ -112,6 +120,7 @@ class AlsaLiveSource(AudioSource):
         self._spawned_at = 0.0
         self._restarts = 0  # consecutive quick failures
         self._buf = bytearray()
+        self._buf_off = 0
 
         # Monitoring state (readable for a future diagnostics screen).
         self.last_peak: int = 0
@@ -160,6 +169,7 @@ class AlsaLiveSource(AudioSource):
         self._join_stderr_thread()
         self._close_pipes(proc)
         self._buf.clear()
+        self._buf_off = 0
 
     def frames(self) -> Iterator[bytes]:
         """Yield s16le frames; restarts transparently, raises when exhausted."""
@@ -167,11 +177,17 @@ class AlsaLiveSource(AudioSource):
             self.open()
         assert self._proc is not None
         while True:
-            while len(self._buf) >= FRAME_BYTES:
-                frame = bytes(self._buf[:FRAME_BYTES])
-                del self._buf[:FRAME_BYTES]
+            while len(self._buf) - self._buf_off >= FRAME_BYTES:
+                frame = bytes(self._buf[self._buf_off : self._buf_off + FRAME_BYTES])
+                self._buf_off += FRAME_BYTES
                 self._monitor_level(frame)
                 yield frame
+            if self._buf_off >= len(self._buf):
+                self._buf.clear()
+                self._buf_off = 0
+            elif self._buf_off >= _CHUNK_BYTES:
+                del self._buf[: self._buf_off]
+                self._buf_off = 0
             if self._closing:
                 return
             proc = self._proc
@@ -335,11 +351,14 @@ class AlsaLiveSource(AudioSource):
         n = len(data) - (len(data) % 2)
         if n <= 0:
             return
-        samples = array("h")
-        samples.frombytes(data[:n])
-        if sys.byteorder == "big":  # pragma: no cover — targets are LE
-            samples.byteswap()
-        peak = max(map(abs, samples))
+        if _audioop is not None and sys.byteorder == "little":
+            peak = _audioop.max(data[:n], 2)
+        else:
+            samples = array("h")
+            samples.frombytes(data[:n])
+            if sys.byteorder == "big":  # pragma: no cover — targets are LE
+                samples.byteswap()
+            peak = max(map(abs, samples))
         self.last_peak = peak
         if peak > self.max_peak:
             self.max_peak = peak

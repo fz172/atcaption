@@ -137,3 +137,40 @@ def test_overlay_id_deterministic_and_sensitive(env):
     d = ov.generate_overlay(mod, records, lat=kphf.lat + 0.5, lon=kphf.lon, radius_nm=50)
     assert d.overlay_id != a.overlay_id  # location change → new id
     assert len(a.overlay_id) == 12
+
+
+def test_bbox_prefilter_matches_bruteforce_at_high_lat_and_antimeridian(env):
+    """Bounding-box prefilter must return exact brute-force haversine matches everywhere."""
+    mod, records, kphf = env
+
+    def brute_force(lat: float, lon: float, radius_km: float, top_k: int):
+        hits = []
+        for rec in records:
+            if rec.type not in ov.DEFAULT_TYPES:
+                continue
+            d = mod.haversine_km(lat, lon, rec.lat, rec.lon)
+            if d <= radius_km:
+                hits.append((rec, d))
+        hits.sort(key=lambda t: t[1])
+        seen: set[str] = set()
+        out = []
+        for rec, d in hits:
+            k = rec.spoken_name.lower()
+            if k in seen:
+                continue
+            seen.add(k)
+            out.append((rec, d))
+            if len(out) >= top_k:
+                break
+        return out
+
+    # KPHF (mid-lat), Fairbanks (high-lat), Adak & antimeridian wrap
+    for lat, lon, r_km in [
+        (kphf.lat, kphf.lon, 92.6),
+        (64.815, -147.856, 185.2),
+        (51.88, -176.65, 300.0),
+        (51.88, 179.9, 500.0),
+    ]:
+        got = mod.find_airports_near(records, lat, lon, r_km, 25, types=ov.DEFAULT_TYPES)
+        exp = brute_force(lat, lon, r_km, 25)
+        assert [r.ident for r, _ in got] == [r.ident for r, _ in exp]

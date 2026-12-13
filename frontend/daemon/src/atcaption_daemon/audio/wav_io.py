@@ -104,7 +104,23 @@ def resample_linear(samples: list[int], src_rate: int, dst_rate: int) -> list[in
 
 def load_pcm16k_mono(path: str | Path) -> bytes:
     """Load any supported WAV → s16le 16 kHz mono PCM bytes (the frame format)."""
-    samples, rate, sampwidth = read_wav(path)
+    import wave
+
+    p = Path(path)
+    with wave.open(str(p), "rb") as w:
+        n_channels = w.getnchannels()
+        sampwidth = w.getsampwidth()
+        rate = w.getframerate()
+        comptype = w.getcomptype()
+        raw = w.readframes(w.getnframes())
+    if comptype != "NONE":
+        raise ValueError(f"{p}: compressed WAV ({comptype}) not supported — PCM only")
+    # Fast path: already 16 kHz mono s16le PCM → zero Python sample-list roundtrip.
+    if rate == SAMPLE_RATE and n_channels == CHANNELS and sampwidth == 2:
+        return raw[: len(raw) - (len(raw) % 2)]
+
+    samples = _decode_pcm(raw, sampwidth)
+    samples = _to_mono(samples, n_channels)
     samples = resample_linear(samples, rate, SAMPLE_RATE)
     samples = _to_s16(samples, sampwidth)
     a = array.array("h")

@@ -182,12 +182,17 @@ class HotwordStackManager:
         self._airlines = _parse_hotword_file(airlines_file)
         self._mod = airports_mod if airports_mod is not None else overlay_mod.find_airports_module(src_dir)
         self._records: list = []
+        self._by_ident: dict[str, object] = {}
         if load_index:
             if not index_file.is_file():
                 raise FileNotFoundError(
                     f"airport index not found: {index_file} (run frontend/tools/build_airport_index.py)"
                 )
             self._records = self._mod.load_airport_index(index_file)
+            for rec in self._records:
+                key = rec.ident.strip().upper()
+                if key and key not in self._by_ident:
+                    self._by_ident[key] = rec
         self._boost = float(boost)
         self._top_k = int(top_k)
 
@@ -209,7 +214,12 @@ class HotwordStackManager:
         in the index — the caller rejects, it never guesses. Returns None
         when no index was loaded (:code:`load_index=False`).
         """
-        return overlay_mod.find_by_ident(self._records, ident)
+        if not ident:
+            return None
+        key = ident.strip().upper()
+        if not key:
+            return None
+        return self._by_ident.get(key)
 
     def update(
         self,

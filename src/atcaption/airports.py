@@ -138,10 +138,23 @@ def find_airports_near(
     if top_k <= 0:
         raise ValueError(f"top_k must be positive: {top_k}")
 
+    # Conservative lat/lon bounding box skips >95% of airports before haversine trig.
+    dlat = math.degrees(radius_km / EARTH_RADIUS_KM) + 1e-6
+    lat_min, lat_max = lat - dlat, lat + dlat
+    max_abs_lat = min(90.0, max(abs(lat_min), abs(lat_max)))
+    cos_lat = math.cos(math.radians(max_abs_lat))
+    dlon = 180.0 if (cos_lat < 1e-6 or max_abs_lat >= 90.0) else min(180.0, dlat / cos_lat + 1e-6)
+
     hits: list[tuple[AirportRecord, float]] = []
     for rec in records:
         if types is not None and rec.type not in types:
             continue
+        if rec.lat < lat_min or rec.lat > lat_max:
+            continue
+        if dlon < 180.0:
+            lon_diff = abs(rec.lon - lon)
+            if lon_diff > dlon and (360.0 - lon_diff) > dlon:
+                continue
         d = haversine_km(lat, lon, rec.lat, rec.lon)
         if d <= radius_km:
             hits.append((rec, d))

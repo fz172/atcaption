@@ -186,3 +186,16 @@ def test_describe(tmp_path):
     src = FileReplaySource(p, pacing=2.0)
     assert "whatever.wav" in src.describe()
     assert "2.0x" in src.describe()
+
+
+def test_wav_16k_fast_path_matches_general_decode_byte_for_byte(tmp_path):
+    import array
+    from atcaption_daemon.audio.wav_io import load_pcm16k_mono, read_wav
+
+    samples = sine_samples(0.2, freq=440.0)
+    p = write_test_wav(tmp_path / "fast.wav", samples)
+    fast = load_pcm16k_mono(p)
+    decoded, rate, sw = read_wav(p)
+    assert rate == 16000 and sw == 2
+    a = array.array("h", decoded)
+    assert fast == a.tobytes()

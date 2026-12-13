@@ -281,3 +281,54 @@ def test_base_url_trailing_slash_tolerated(fake_server):
     tr = ServerTranscriber(url)
     assert tr.transcribe(pcm(0.05)).text == "roger that"
     assert fake_server.requests[0]["path"] == "/inference"
+
+
+def test_keep_alive_reuses_connection_and_recovers_from_stale_close():
+    conns_accepted = 0
+    drop_next_once = {"flag": False}
+
+    class KeepAliveHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            nonlocal conns_accepted
+            conns_accepted += 1
+            super().setup()
+
+        def do_POST(self):  # noqa: N802
+            length = int(self.headers.get("Content-Length", 0))
+            _ = self.rfile.read(length)
+            if drop_next_once["flag"]:
+                drop_next_once["flag"] = False
+                self.close_connection = True
+                self.connection.close()
+                return
+            body = json.dumps(CANNED).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), KeepAliveHandler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    tr = ServerTranscriber(f"http://127.0.0.1:{srv.server_address[1]}", timeout=3.0)
+    try:
+        assert tr.transcribe(pcm(0.05)).text == "roger that"
+        assert tr.transcribe(pcm(0.05)).text == "roger that"
+        assert conns_accepted == 1  # single TCP connection reused
+
+        # Simulate server dropping the idle keep-alive socket before req 3:
+        # client retries once transparently on a fresh socket.
+        drop_next_once["flag"] = True
+        assert tr.transcribe(pcm(0.05)).text == "roger that"
+        assert conns_accepted == 2
+    finally:
+        tr.close()
+        srv.shutdown()
+        srv.server_close()
+        t.join(timeout=2)
