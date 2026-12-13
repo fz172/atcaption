@@ -44,9 +44,9 @@ one-off batch CLI transcription only.)*
 
 - [REQUIREMENTS.md](REQUIREMENTS.md) — requirements, resolved decisions (Q1–Q13, B1–B10), and P0–P6 task tracker.
 - [ipc/contract.json](ipc/contract.json) — single-source-of-truth Unix-socket IPC wire schema and golden samples.
-- [daemon/](daemon/README.md) — `atcaption-daemon` + `atcaption-harness`: **P1 (13/13) and P2.1–P2.2 done** (ALSA + file replay, energy gate, `crispasr --server` supervisor/backend, hotword stack + GPS-driven airport overlay, output pipeline, atomic unified settings, IPC server, pause/resume, diagnostic logging, GPS, headless harness, and §6.4 dev latency baseline).
+- [daemon/](daemon/README.md) — `atcaption-daemon` + `atcaption-harness` + `atcaption-doctor`: **P1 (13/13) and P2.1–P2.5 done** (ALSA + file replay, energy gate, `crispasr --server` supervisor/backend, hotword stack + GPS-driven airport overlay, output pipeline, atomic unified settings, IPC server, pause/resume, diagnostic logging, GPS, headless harness, §6.4 dev latency baseline, deterministic regression suite, environment self-check). The repo-root [`../dev.sh`](../dev.sh) launches the full dev stack (daemon file-replay + Flutter UI) in one command.
 - [app/](app/README.md) — Flutter app scaffolded with pinned toolchain (Flutter 3.47.9 + `flutterpi_tool` 0.13.0, ARM64 cross-build verified) and IPC contract mirror (`lib/ipc/contract.dart`); P3 cockpit UI implementation pending.
 - [ui/sample_code.dart](ui/sample_code.dart) — visual design mock for the cockpit screen.
 - `tools/` — `find_airports.py` (location-derived airport hotword overlay from GPS lat/lon) and `build_airport_index.py` (rebuilds `config/airport_coords.csv` from OurAirports).
 
-**Next up (see [REQUIREMENTS.md](REQUIREMENTS.md) §15):** P2.3–P2.6 (`harness regress`, `atcaption doctor`, `dev.sh`, smoke-test fixture WAV), P3 (Flutter cockpit UI), P4 (Mac full-stack integration & soak), and P5–P6 (Pi packaging + ARM64 hardware bring-up and ground tests).
+**Next up (see [REQUIREMENTS.md](REQUIREMENTS.md) §15):** P2.6 (smoke-test fixture WAV), P3 (Flutter cockpit UI — `dev.sh` already passes the daemon socket as `--dart-define=ATCAPTION_SOCKET`), P4 (Mac full-stack integration & soak), and P5–P6 (Pi packaging + ARM64 hardware bring-up and ground tests).

@@ -14,6 +14,7 @@ Offline cockpit ATC radio transcriber — training data harnessing pipeline, mod
 atcaption/
 ├── PRD.md                                  # Product requirements, hardware BOM & roadmap
 ├── README.md                               # Setup, data workflow & product inference instructions
+├── dev.sh                                  # Full-stack dev launcher (§11.3): daemon file-replay + Flutter UI, one command
 ├── pyproject.toml                          # Python 3.11 package & dependency manifest
 ├── docs/
 │   └── liveatc-data-harnessing.md          # Data pipeline architecture & QA design doc
@@ -202,7 +203,7 @@ plateaued at KPAO 42.9% / E16 27.6%, and the `jeffreysuu` teacher reached 35.7% 
 yet met) is tracked in PRD §5.
 
 ## Next Milestones (In Progress)
-1. **Raspberry Pi 5 Frontend (`frontend/`)** — The cockpit daemon (`frontend/daemon/`), IPC contract (`frontend/ipc/contract.json`), and test harness (`atcaption-harness`) are built; next are the Flutter kiosk UI (`frontend/app/`), `atcaption doctor` + `dev.sh`, and physical ARM64 bring-up to verify the ~2–4 s per 5 s clip projection (PRD §6, Milestone 2).
+1. **Raspberry Pi 5 Frontend (`frontend/`)** — The cockpit daemon (`frontend/daemon/`), IPC contract (`frontend/ipc/contract.json`), test harness + regression suite (`atcaption-harness`), environment self-check (`atcaption doctor`), and the full-stack dev launcher (repo-root `./dev.sh`: daemon file-replay + Flutter UI in one command) are built; next are the Flutter kiosk UI (`frontend/app/`), the post-install smoke-test fixture WAV, and physical ARM64 bring-up to verify the ~2–4 s per 5 s clip projection (PRD §6, Milestone 2).
 2. **Training Data Expansion** — Grow from the current 67.5 min (v7) toward the 5–10 h sweet spot
    with real in-flight headset-tap audio (keep every release license-clean / LDC-free).
 3. **Quality Push on KPAO** — KPAO tower/ground number talk is the top remaining error cluster

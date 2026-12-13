@@ -84,6 +84,10 @@ uv run --project frontend/daemon atcaption-harness regress
 # atcaption-harness doctor; --quick skips checksums + the binary probe
 uv run --project frontend/daemon atcaption-doctor
 
+# full-stack dev session (P2.5, §11.3) — repo root: daemon file-replay +
+# Flutter UI in one command (--no-ui for daemon-only; --help for overrides)
+./dev.sh
+
 # manual smokes (also run under any system python3 ≥ 3.11 — stdlib only)
 ./frontend/daemon/tools/demo_replay.py --pacing 1.0   # gating on a real clip
 ./frontend/daemon/tools/demo_server.py                # full STT path vs real binary
@@ -91,7 +95,7 @@ uv run --project frontend/daemon atcaption-doctor
 
 ## Status
 
-P0 + P1 (13/13) + P2.1–P2.4 done (REQUIREMENTS §15): the full daemon core —
+P0 + P1 (13/13) + P2.1–P2.5 done (REQUIREMENTS §15): the full daemon core —
 audio seam (ALSA + file replay), energy gate, STT supervisor + server-mode
 backend, hotword stack + GPS-driven airport overlay, output pipeline, settings
 store, IPC server, pause/resume, diagnostic logging (§9), GPS (§8) — plus the
@@ -103,5 +107,5 @@ Pi 5 hardware verification pending), the deterministic regression suite
 quality gate via the frozen shared scorer — green on a clean tree, red on
 injected changes; `--update` re-baselines goldens), and the environment
 self-check (`atcaption doctor`: 9 checks, exit 0 on macOS; every fail path
-proven by synthetic broken environments). **360 tests green.**
-Next: P2.5 dev.sh.
+proven by synthetic broken environments). **364 tests green.**
+Next: P2.6 fixture WAV.

@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+#
+# ATCaption full-stack dev launcher — REQUIREMENTS §11.3 (task P2.5).
+#
+#   ./dev.sh                 daemon (file replay, 1× pace) + Flutter UI (macOS)
+#   ./dev.sh --no-ui         daemon only — headless pipeline iteration
+#
+# One session, sane defaults, clean shutdown: the daemon replays the shortest
+# committed ATC asset (2.1 s gated, WER 0.0 — "42, climb and maintain 15,000.")
+# at real-time pace and serves the §7.1 IPC contract on a per-user dev socket;
+# the Flutter UI is pointed at that socket via
+# --dart-define=ATCAPTION_SOCKET=<path> (the P3.3 IPC client reads this
+# define; harmless until it exists). Ctrl-C or quitting the UI stops both.
+#
+# Preflight runs `atcaption doctor --quick` (P2.4) so a broken environment
+# fails here with an actionable report instead of mid-replay; --skip-doctor
+# bypasses it. Prereqs: uv (Python envs), fvm + Flutter 3.47.9 (UI half).
+
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Sane default replay material: shortest committed asset (tests/assets/atc),
+# deterministic golden decode — a fresh checkout needs nothing else.
+DEFAULT_WAV="frontend/daemon/tests/assets/atc/12_Citation_Bravo_landing_St_Louis_10_25_0019.wav"
+
+usage() {
+  cat <<EOF
+atcaption dev launcher (REQUIREMENTS §11.3 / P2.5)
+
+Starts the daemon in file-replay mode and the Flutter UI on macOS as one
+session; both shut down together (Ctrl-C, or quit the UI).
+
+Usage: ./dev.sh [options]
+
+Options:
+  --wav <path>      WAV to replay (default: the committed 2.1 s asset)
+  --pacing <x>      replay pace: 1.0 = real time (default), 0 = as fast as possible
+  --socket <path>   IPC socket (default: \$TMPDIR/atcaption-dev/daemon.sock)
+  --device <id>     flutter device id (default: macos)
+  --no-ui           daemon only — headless pipeline iteration/verification
+  --skip-doctor     skip the 'atcaption doctor --quick' preflight
+  -h, --help        show this help
+
+The UI receives the socket path via --dart-define=ATCAPTION_SOCKET=<path>.
+Daemon output goes to <socket-dir>/daemon.log (the UI owns this terminal so
+hot reload works).
+EOF
+}
+
+WAV="$DEFAULT_WAV"
+PACING="1.0"
+DEVICE="macos"
+WITH_UI=1
+SKIP_DOCTOR=0
+SOCKET=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --wav)         WAV="${2:?--wav needs a path}"; shift 2 ;;
+    --pacing)      PACING="${2:?--pacing needs a number}"; shift 2 ;;
+    --socket)      SOCKET="${2:?--socket needs a path}"; shift 2 ;;
+    --device)      DEVICE="${2:?--device needs an id}"; shift 2 ;;
+    --no-ui)       WITH_UI=0; shift ;;
+    --skip-doctor) SKIP_DOCTOR=1; shift ;;
+    -h|--help)     usage; exit 0 ;;
+    *)             echo "dev.sh: unknown option '$1' (see --help)" >&2; exit 2 ;;
+  esac
+done
+
+# --- paths ---------------------------------------------------------------------
+TMPD="${TMPDIR:-/tmp}"; TMPD="${TMPD%/}"
+[[ -n "$SOCKET" ]] || SOCKET="$TMPD/atcaption-dev/daemon.sock"
+SOCKET_DIR="$(dirname "$SOCKET")"
+DAEMON_LOG="$SOCKET_DIR/daemon.log"
+
+WAV_PATH="$WAV"
+[[ "$WAV" = /* ]] || WAV_PATH="$REPO_ROOT/$WAV"
+if [[ ! -f "$WAV_PATH" ]]; then
+  echo "dev.sh: WAV not found: $WAV_PATH" >&2
+  exit 2
+fi
+
+# --- preflight -------------------------------------------------------------------
+if ! command -v uv >/dev/null 2>&1; then
+  echo "dev.sh: 'uv' not on PATH — install it first (https://docs.astral.sh/uv/)" >&2
+  exit 1
+fi
+if [[ "$WITH_UI" == 1 ]] && ! command -v fvm >/dev/null 2>&1; then
+  echo "dev.sh: 'fvm' not on PATH — install it (e.g. 'brew install fvm'), or run --no-ui" >&2
+  exit 1
+fi
+
+if [[ "$SKIP_DOCTOR" == 0 ]]; then
+  echo "==> preflight: atcaption doctor --quick"
+  if ! uv run --project "$REPO_ROOT/frontend/daemon" atcaption-doctor --quick; then
+    echo "dev.sh: doctor reports failures — fix them above (or pass --skip-doctor to bypass)" >&2
+    exit 1
+  fi
+fi
+
+# --- daemon (background; its output goes to the log, the terminal stays for the UI) ---
+mkdir -p "$SOCKET_DIR"
+rm -f "$SOCKET" "$DAEMON_LOG"
+
+echo "==> daemon: replay '$WAV_PATH' at pacing ${PACING}x → socket $SOCKET"
+echo "    daemon log: $DAEMON_LOG"
+uv run --project "$REPO_ROOT/frontend/daemon" atcaption-daemon \
+  --source "file:$WAV_PATH" --pacing "$PACING" --socket "$SOCKET" \
+  >>"$DAEMON_LOG" 2>&1 &
+DAEMON_PID=$!
+
+cleanup() {
+  rc=$?
+  trap - EXIT INT TERM
+  if [[ -n "${DAEMON_PID:-}" ]] && kill -0 "$DAEMON_PID" 2>/dev/null; then
+    echo "==> stopping daemon (pid $DAEMON_PID)"
+    kill -TERM "$DAEMON_PID" 2>/dev/null || true
+    i=0
+    while kill -0 "$DAEMON_PID" 2>/dev/null && [[ $i -lt 20 ]]; do
+      sleep 0.5
+      i=$((i + 1))
+    done
+    kill -KILL "$DAEMON_PID" 2>/dev/null || true
+  fi
+  rm -f "$SOCKET"
+  exit "$rc"
+}
+trap cleanup EXIT INT TERM
+
+# Wait for the IPC socket (covers model load + crispasr server start).
+echo "==> waiting for the daemon socket (model load + server start)…"
+deadline=$((SECONDS + 120))
+while [[ ! -S "$SOCKET" ]]; do
+  if ! kill -0 "$DAEMON_PID" 2>/dev/null; then
+    echo "dev.sh: daemon exited before the socket came up — log tail:" >&2
+    tail -n 20 "$DAEMON_LOG" >&2
+    exit 1
+  fi
+  if ((SECONDS > deadline)); then
+    echo "dev.sh: timed out after 120 s waiting for $SOCKET — log tail:" >&2
+    tail -n 20 "$DAEMON_LOG" >&2
+    exit 1
+  fi
+  sleep 0.2
+done
+echo "==> daemon ready: $SOCKET"
+
+# --- UI (foreground: hot reload needs the TTY) --------------------------------------
+if [[ "$WITH_UI" == 0 ]]; then
+  echo "==> --no-ui: daemon-only session (Ctrl-C to stop; attach a client to $SOCKET)"
+  rc=0
+  wait "$DAEMON_PID" || rc=$?
+  if [[ "$rc" == 0 ]]; then
+    echo "==> replay complete — daemon exited cleanly."
+  else
+    echo "dev.sh: daemon exited with code $rc — log tail:" >&2
+    tail -n 20 "$DAEMON_LOG" >&2
+  fi
+  exit "$rc"
+fi
+
+echo "==> UI: fvm flutter run -d $DEVICE (socket via --dart-define=ATCAPTION_SOCKET)"
+cd "$REPO_ROOT/frontend/app"
+rc=0
+fvm flutter run -d "$DEVICE" --dart-define="ATCAPTION_SOCKET=$SOCKET" || rc=$?
+exit "$rc"
