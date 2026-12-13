@@ -478,8 +478,9 @@ def build_parser() -> argparse.ArgumentParser:
         prog="atcaption-harness",
         description=(
             "Headless ATCaption test harness (§11.2): replay WAV material through the "
-            "real pipeline and emit §7.1 wire-format events. Subcommand: 'regress' "
-            "runs the deterministic regression suite (P2.3)."
+            "real pipeline and emit §7.1 wire-format events. Subcommands: 'regress' "
+            "runs the deterministic regression suite (P2.3); 'doctor' runs the "
+            "environment self-check (§11.4)."
         ),
     )
     p.add_argument(
@@ -556,6 +557,11 @@ def main(argv: list[str] | None = None) -> int:
         from atcaption_daemon.regress import regress_main
 
         return regress_main(argv[1:])
+    if argv and argv[0] == "doctor":
+        # §11.4: doctor is the harness's final verification step.
+        from atcaption_daemon.doctor import doctor_main
+
+        return doctor_main(argv[1:])
     args = build_parser().parse_args(argv)
     if args.version:
         from atcaption_daemon import __version__

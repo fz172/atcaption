@@ -246,6 +246,12 @@ def _dispatch(ipc, runtime, client, cmd) -> None:  # noqa: ANN001 — wiring glu
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "doctor":
+        # §11.4 environment self-check (same module the atcaption-doctor script runs).
+        from atcaption_daemon.doctor import doctor_main
+
+        return doctor_main(argv[1:])
     args = build_parser().parse_args(argv)
     if args.version:
         from atcaption_daemon import __version__

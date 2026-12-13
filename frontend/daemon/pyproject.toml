@@ -19,6 +19,7 @@ dependencies = []
 [project.scripts]
 atcaption-daemon = "atcaption_daemon.__main__:main"
 atcaption-harness = "atcaption_daemon.harness:main"
+atcaption-doctor = "atcaption_daemon.doctor:doctor_main"
 
 # uv sync installs dependency groups by default (unlike optional extras).
 [dependency-groups]
