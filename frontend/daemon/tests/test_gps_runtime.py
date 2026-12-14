@@ -103,6 +103,8 @@ def test_no_gps_configured_runs_unchanged(tmp_path):
     assert wait_until(lambda: of_type(events, TranscriptFinal))
     state = rt.build_state()
     assert state.settings["location_source"] is None  # nothing configured
+    assert state.settings["gps_available"] is False
+    assert state.settings["gps_lat"] is None and state.settings["gps_lon"] is None
     rt.stop()
 
 
@@ -124,6 +126,9 @@ def test_first_valid_fix_bootstraps_the_overlay(tmp_path):
     assert loc.lat == round(LAT0, 4) and loc.lon == round(LON0, 4)
 
     assert rig.state().settings["location_source"] == "gps"
+    assert rig.state().settings["gps_available"] is True
+    assert rig.state().settings["gps_lat"] == round(LAT0, 4)
+    assert rig.state().settings["gps_lon"] == round(LON0, 4)
     assert any("GPS fix acquired" in e.msg for e in of_type(rig.events, Diagnostics))
     assert len(rig.rebuild_msgs()) == 1 and "bootstrap" in rig.rebuild_msgs()[0]
     rig.rt.stop()
@@ -209,14 +214,17 @@ def test_stale_feed_holds_and_reports(tmp_path):
     rig.rt._on_gps_status("stale")
     assert any("feed silent" in e.msg for e in of_type(rig.events, Diagnostics))
     assert rig.state().settings["location_source"] != "gps"
+    assert rig.state().settings["gps_available"] is False
 
     rig.rt._on_gps_status("active")
     assert rig.state().settings["location_source"] == "gps"
+    assert rig.state().settings["gps_available"] is True
 
     # aged-out fix (belt-and-braces freshness, independent of the feed watchdog)
     with rig.rt._gps_lock:
         rig.rt._gps_fix_at = time.monotonic() - 999
     assert rig.state().settings["location_source"] != "gps"
+    assert rig.state().settings["gps_available"] is False
     rig.rt.stop()
 
 

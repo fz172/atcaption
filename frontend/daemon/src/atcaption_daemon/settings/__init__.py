@@ -37,15 +37,16 @@ SETTINGS_VERSION = 1
 # -- defaults (§4: radius 50 nm; squelch default from the gate calibration) ----
 
 DEFAULT_RADIUS_NM = 50.0
-DEFAULT_SQUELCH = 0.02
-DEFAULT_FONT_SIZE = 16
+DEFAULT_SQUELCH = 0.0063  # ≈ -44 dBFS
+DEFAULT_FONT_SIZE = 24
+DEFAULT_LOGGING_ENABLED = True
 
 #: Hotword radius clamp (decided 2026-12-11): 20–100 nm. The shared contract
 #: decoder only range-checks ``> 0``; this store is the authoritative clamp
 #: (§7.2 — invalid values clamp to the range, never reject).
 _RADIUS_RANGE = (20.0, 100.0)
 _SQUELCH_RANGE = (0.0005, 1.0)
-_FONT_RANGE = (10, 48)
+_FONT_RANGE = (18, 34)
 #: Same cap as the hotword stack's callsign validation (reject, never truncate).
 _CALLSIGN_MAX = 16
 _IDENT_MAX = 8
@@ -64,7 +65,7 @@ class Settings:
     radius_nm: float = DEFAULT_RADIUS_NM
     callsign: str = ""
     squelch: float = DEFAULT_SQUELCH
-    logging_enabled: bool = False
+    logging_enabled: bool = DEFAULT_LOGGING_ENABLED
     audio_device: str | None = None
     font_size: int = DEFAULT_FONT_SIZE
     #: GPS HAT UART (e.g. ``/dev/serial0``); None = no GPS hardware (Q3 —
@@ -155,6 +156,11 @@ def _sanitize(raw: dict[str, Any]) -> Settings:
         font_i = DEFAULT_FONT_SIZE
     font_i = min(max(font_i, _FONT_RANGE[0]), _FONT_RANGE[1])
 
+    raw_logging = raw.get("logging_enabled", DEFAULT_LOGGING_ENABLED)
+    logging_enabled = (
+        raw_logging if isinstance(raw_logging, bool) else DEFAULT_LOGGING_ENABLED
+    )
+
     return Settings(
         location_ident=_clean_ident(raw.get("location_ident")),
         lat=lat_f,
@@ -162,7 +168,7 @@ def _sanitize(raw: dict[str, Any]) -> Settings:
         radius_nm=_clamp_finite(raw.get("radius_nm", DEFAULT_RADIUS_NM), *_RADIUS_RANGE, DEFAULT_RADIUS_NM),
         callsign=_clean_callsign(raw.get("callsign")),
         squelch=_clamp_finite(raw.get("squelch", DEFAULT_SQUELCH), *_SQUELCH_RANGE, DEFAULT_SQUELCH),
-        logging_enabled=raw.get("logging_enabled") is True,  # strict bool (§7.1 convention)
+        logging_enabled=logging_enabled,  # strict bool (§7.1 convention)
         audio_device=device,
         font_size=font_i,
         gps_device=gps_device,

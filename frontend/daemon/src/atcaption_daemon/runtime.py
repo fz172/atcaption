@@ -63,7 +63,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
 from atcaption_daemon.audio.gate import EnergyGate, UtteranceSegment
-from atcaption_daemon.diaglog import DEFAULT_LOGS_DIR, DiagnosticRecorder, settings_snapshot_hash
+from atcaption_daemon.diaglog import DiagnosticRecorder, default_logs_dir, settings_snapshot_hash
 from atcaption_daemon.gps import GPS_STALE_SEC, GpsFix, GpsSource, overlay_rebuild_needed
 from atcaption_daemon.hotwords.stack import HotwordStackManager, Location, sanitize_callsign
 from atcaption_daemon.ipc.contract import (
@@ -75,6 +75,7 @@ from atcaption_daemon.ipc.contract import (
     Pause,
     Resume,
     SetCallsign,
+    SetFontSize,
     SetHotwordRadius,
     SetLocation,
     SetLogging,
@@ -82,10 +83,11 @@ from atcaption_daemon.ipc.contract import (
     State,
     Status,
     TranscriptFinal,
+    TranscriptPartial,
 )
 from atcaption_daemon.latency import LatencyCollector, LatencyRow
 from atcaption_daemon.pipeline.output import process_final
-from atcaption_daemon.settings import Settings, SettingsStore
+from atcaption_daemon.settings import DEFAULT_SQUELCH, Settings, SettingsStore
 from atcaption_daemon.stt.server_backend import ServerUnavailable
 
 __all__ = ["DaemonRuntime", "TranscriberBackend", "matches_ownship"]
@@ -129,6 +131,7 @@ class _Pending:
 
     seg: UtteranceSegment
     t_submit: float
+    utter_id: str = ""
     utc_start: str = ""
     audio_file: str | None = None
     wall_open: float | None = None
@@ -251,7 +254,7 @@ class DaemonRuntime:
         self._gps = gps  # injected (tests/dev); else built from settings in start()
         self._gps_device_override = gps_device
 
-        self._gate = EnergyGate(threshold=0.02, **(gate_kwargs or {}))
+        self._gate = EnergyGate(threshold=DEFAULT_SQUELCH, **(gate_kwargs or {}))
         self._queue: queue.Queue[Any] = queue.Queue(maxsize=max(1, queue_maxsize))
         self._buffer: deque[dict[str, Any]] = deque(maxlen=max(1, buffer_n))
 
@@ -291,6 +294,8 @@ class DaemonRuntime:
         # -- P2.2 latency collection (opt-in; §11.2/§6.4) ----------------------------
         self._latency = latency
         self._utter_wall_open: float | None = None  # gate-open transition, capture thread
+        self._utter_id: str | None = None
+        self._utter_utc_start: str | None = None
 
     # -- lifecycle -----------------------------------------------------------------
 
@@ -338,7 +343,7 @@ class DaemonRuntime:
         self._gate.set_threshold(self._settings.squelch)
         self._apply_settings_to_stack()
 
-        # §9: diagnostic recording is toggle-gated, default OFF.
+        # §9: diagnostic recording is toggle-gated, default ON.
         if self._settings.logging_enabled:
             self._set_logging_enabled(True)
 
@@ -470,6 +475,8 @@ class DaemonRuntime:
             return self._cmd_set_callsign(command)
         if isinstance(command, SetLogging):
             return self._cmd_set_logging(command)
+        if isinstance(command, SetFontSize):
+            return self._cmd_set_font_size(command)
         if isinstance(command, Pause):
             self.pause()
             return Ack(cmd=command.TYPE, ok=True)
@@ -565,6 +572,13 @@ class DaemonRuntime:
         self._set_logging_enabled(cmd.enabled)
         return Ack(cmd=cmd.TYPE, ok=True)
 
+    def _cmd_set_font_size(self, cmd: SetFontSize) -> Ack:
+        try:
+            self._settings = self._store.apply(font_size=cmd.pt)
+        except OSError as exc:
+            return Ack(cmd=cmd.TYPE, ok=False, error=f"settings write failed: {exc}")
+        return Ack(cmd=cmd.TYPE, ok=True)
+
     # -- state snapshot (get_state / connect push) --------------------------------------
 
     def build_state(self) -> State:
@@ -583,15 +597,25 @@ class DaemonRuntime:
         lat/lon) is what's in effect; ``None`` when neither exists.
         """
         has_loc = s.location_ident is not None or (s.lat is not None and s.lon is not None)
-        if self._gps_drives and self._gps_fix_active():
+        gps_active = self._gps_fix_active()
+        with self._gps_lock:
+            fix = self._gps_fix
+        if self._gps_drives and gps_active:
             source = "gps"
         elif has_loc:
             source = "manual"
         else:
             source = None
+        gps_lat = round(fix.lat, 4) if (gps_active and fix is not None) else None
+        gps_lon = round(fix.lon, 4) if (gps_active and fix is not None) else None
+        loc_rec = self._stacks.find_airport(s.location_ident) if s.location_ident else None
         return {
             "location": s.location_ident,
+            "location_name": loc_rec.name if loc_rec is not None else None,
             "location_source": source,
+            "gps_available": gps_active,
+            "gps_lat": gps_lat,
+            "gps_lon": gps_lon,
             "radius_nm": s.radius_nm,
             "callsign": s.callsign or None,
             "squelch": s.squelch,
@@ -608,10 +632,29 @@ class DaemonRuntime:
             while not self._stopping.is_set():
                 if self._paused.is_set():
                     # Park: flush any open utterance first (B7 — audio captured
-                    # before the pause is not lost), then wait for resume.
+                    # before the pause is not lost), pause live hardware if
+                    # supported so no stale buffer builds up, then wait for resume.
                     self._flush_gate()
+                    pause_src = getattr(self._source, "pause", None)
+                    if callable(pause_src):
+                        try:
+                            pause_src()
+                        except Exception:  # noqa: BLE001 — pause must still park
+                            self._log.exception("source.pause failed")
                     while self._paused.is_set() and not self._stopping.is_set():
                         self._resumed.wait(timeout=0.2)
+                    if not self._stopping.is_set():
+                        resume_src = getattr(self._source, "resume", None)
+                        if callable(resume_src):
+                            try:
+                                resume_src()
+                            except Exception as exc:  # noqa: BLE001 — device error
+                                self._log.exception("capture resume failed")
+                                self._emit_event(
+                                    Diagnostics(level="error", msg=f"capture failed: {exc}")
+                                )
+                                self._set_rx(RX_ERROR, f"capture failed: {exc}")
+                                break
                     continue
                 try:
                     frame = next(frames)
@@ -632,10 +675,32 @@ class DaemonRuntime:
                 was_open = self._gate.state == "open"
                 segs = self._gate.push(frame)
                 for seg in segs:
-                    self._submit(seg, self._utter_wall_open)
+                    self._submit(
+                        seg,
+                        self._utter_wall_open,
+                        self._utter_id,
+                        self._utter_utc_start,
+                    )
                     self._utter_wall_open = None
+                    self._utter_id = None
+                    self._utter_utc_start = None
                 if not was_open and self._gate.state == "open":
                     self._utter_wall_open = time.monotonic()
+                    self._utter_id = uuid.uuid4().hex
+                    lead_sec = (self._gate.min_frames + self._gate.pre_roll_frames) * (
+                        self._gate.frame_ms / 1000.0
+                    )
+                    self._utter_utc_start = utc_now_z(lead_sec)
+                    self._emit_event(
+                        TranscriptPartial(
+                            id=self._utter_id,
+                            utc_start=self._utter_utc_start,
+                            text="",
+                            is_ownship=False,
+                        )
+                    )
+                    if not self._paused.is_set():
+                        self._set_rx(RX_TRANSCRIBING)
             # End of stream (or stop): flush a still-open utterance.
             self._flush_gate()
         except Exception:  # noqa: BLE001 — never let the thread die silently
@@ -646,15 +711,29 @@ class DaemonRuntime:
     def _flush_gate(self) -> None:
         seg = self._gate.flush()
         if seg is not None:
-            self._submit(seg, self._utter_wall_open)
+            self._submit(
+                seg,
+                self._utter_wall_open,
+                self._utter_id,
+                self._utter_utc_start,
+            )
             self._utter_wall_open = None
+            self._utter_id = None
+            self._utter_utc_start = None
 
-    def _submit(self, seg: UtteranceSegment, wall_open: float | None = None) -> None:
+    def _submit(
+        self,
+        seg: UtteranceSegment,
+        wall_open: float | None = None,
+        utter_id: str | None = None,
+        utc_start: str | None = None,
+    ) -> None:
         # §9: record the gated utterance BEFORE queueing (the capture thread
         # is the only writer of segments; a recorder failure degrades logging,
         # never capture). The WAV name correlates with the final via the
         # queue item's ``audio_file``.
-        utc_start = utc_now_z(seg.duration_sec)
+        utc_start = utc_start or utc_now_z(seg.duration_sec)
+        utter_id = utter_id or uuid.uuid4().hex
         audio_file: str | None = None
         rec = self._recorder
         if rec is not None and rec.enabled:
@@ -669,6 +748,7 @@ class DaemonRuntime:
         item = _Pending(
             seg=seg,
             t_submit=time.monotonic(),
+            utter_id=utter_id,
             utc_start=utc_start,
             audio_file=audio_file,
             wall_open=wall_open,
@@ -734,9 +814,9 @@ class DaemonRuntime:
                 self._emit_final(p, result, stack=stack)
         finally:
             self._worker_busy = False
-            # Badge after the segment: still work queued → transcribing.
+            # Badge after the segment: still work queued or capture gate open → transcribing.
             if not self._paused.is_set() and not self._stopping.is_set():
-                if not self._queue.empty():
+                if not self._queue.empty() or self._gate.state == "open":
                     self._set_rx(RX_TRANSCRIBING)
                 elif self.rx == RX_TRANSCRIBING:
                     self._set_rx(RX_LISTENING)
@@ -788,7 +868,7 @@ class DaemonRuntime:
         callsign = self._settings.callsign
         is_ownship = matches_ownship(proc.text, callsign) if callsign else False
         final = TranscriptFinal(
-            id=uuid.uuid4().hex,
+            id=p.utter_id or uuid.uuid4().hex,
             utc_start=p.utc_start or utc_now_z(seg.duration_sec),
             text=proc.text,
             is_ownship=is_ownship,
@@ -1072,7 +1152,7 @@ class DaemonRuntime:
             return Path(self._logs_dir_override)
         if self._settings.logs_dir:
             return Path(self._settings.logs_dir)
-        return DEFAULT_LOGS_DIR
+        return default_logs_dir()
 
     def _set_logging_enabled(self, enabled: bool) -> None:
         """Apply the §9 toggle: recorder on/off, indicator event out.

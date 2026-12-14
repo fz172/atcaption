@@ -13,7 +13,7 @@ Usage (from the repo root):
 
 Options:
     --pacing N         N× real time; omit for fast-as-possible (default: fast)
-    --threshold F      gate squelch, normalized RMS 0..1 (default 0.02)
+    --threshold F      gate squelch, normalized RMS 0..1 (default 0.0063)
     --min-speech-ms N  consecutive voiced frames required to open (default 400)
     --hangover-ms N    trailing silence before close (default 400)
     --squelch-demo     raise the threshold mid-stream to demo the live
@@ -49,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("wavs", nargs="*", type=Path, default=[DEFAULT_WAV], help="WAV file(s); default: v7 test clip")
     ap.add_argument("--pacing", type=float, default=None, help="1.0 = real time; omit = fast")
-    ap.add_argument("--threshold", type=float, default=0.02)
+    ap.add_argument("--threshold", type=float, default=0.0063)
     ap.add_argument("--min-speech-ms", type=int, default=400)
     ap.add_argument("--hangover-ms", type=int, default=400)
     ap.add_argument("--squelch-demo", action="store_true")

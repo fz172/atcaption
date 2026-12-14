@@ -199,10 +199,14 @@ def test_harness_fast_e2e(tmp_path: Path):
     types = [f.TYPE for f in decoded]
     assert types.count("transcript.final") == 2
     assert "status" in types  # listening/transcribing badge transitions
-    # the transcript log keeps only transcript.* frames
+    # the transcript log keeps only transcript.* frames (empty loading partial + final per utterance)
     tlines = transcripts.read_text().splitlines()
-    assert len(tlines) == 2
-    assert all(decode_line(l).TYPE == "transcript.final" for l in tlines)
+    tframes = [decode_line(l) for l in tlines]
+    partials = [f for f in tframes if f.TYPE == "transcript.partial"]
+    finals = [f for f in tframes if f.TYPE == "transcript.final"]
+    assert len(partials) == 2 and all(f.text == "" for f in partials)
+    assert len(finals) == 2
+    assert {f.id for f in partials} == {f.id for f in finals}
 
     summary = format_summary(res, cfg)
     assert "2 final" in summary and "pacing fast" in summary

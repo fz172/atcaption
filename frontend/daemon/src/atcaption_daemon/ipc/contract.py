@@ -51,6 +51,7 @@ COMMAND_TYPES = frozenset(
         "set_squelch",
         "set_callsign",
         "set_logging",
+        "set_font_size",
         "pause",
         "resume",
         "get_state",
@@ -283,6 +284,12 @@ class SetLogging(Command):
 
 
 @dataclass(frozen=True, slots=True)
+class SetFontSize(Command):
+    TYPE: ClassVar[str] = "set_font_size"
+    pt: int = 24
+
+
+@dataclass(frozen=True, slots=True)
 class Pause(Command):
     TYPE: ClassVar[str] = "pause"
 
@@ -410,6 +417,11 @@ def _decode_command(t: str, d: dict[str, Any]) -> Command:
         return SetCallsign(tail=_str(d, "tail", nonempty=True))
     if t == "set_logging":
         return SetLogging(enabled=_bool(d, "enabled"))
+    if t == "set_font_size":
+        pt = _int(d, "pt")
+        if pt <= 0:
+            raise ContractError(f"set_font_size.pt must be > 0, got {pt}")
+        return SetFontSize(pt=pt)
     if t in ("pause", "resume", "get_state"):
         return {"pause": Pause, "resume": Resume, "get_state": GetState}[t]()
     raise ContractError(f"unknown command type '{t}'")  # unreachable

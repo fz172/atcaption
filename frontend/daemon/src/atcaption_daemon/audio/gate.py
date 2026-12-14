@@ -95,7 +95,7 @@ class EnergyGate:
     def __init__(
         self,
         *,
-        threshold: float = 0.02,
+        threshold: float = 0.0063,
         min_speech_ms: int = 400,
         hangover_ms: int = 400,
         pre_roll_ms: int = 150,

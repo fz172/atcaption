@@ -1,7 +1,7 @@
 {
   "contract": "atcaption-ipc",
   "version": 1,
-  "updated": "2026-12-11",
+  "updated": "2026-12-13",
   "source_of_truth": "This file. Implementations: Python daemon frontend/daemon/src/atcaption_daemon/ipc/contract.py, Dart UI frontend/app/lib/ipc/contract.dart. Both test suites parse the samples below.",
   "transport": "AF_UNIX stream socket, newline-delimited JSON: one UTF-8 JSON object per line; readers split on '\\n'. Encoders use compact separators and ensure_ascii=false.",
   "envelope": {
@@ -90,6 +90,11 @@
       "direction": "ui->daemon",
       "fields": { "enabled": "bool" }
     },
+    "set_font_size": {
+      "direction": "ui->daemon",
+      "fields": { "pt": "int > 0" },
+      "note": "persist transcript font size in daemon settings store (B1; daemon clamps 18-34)"
+    },
     "pause": { "direction": "ui->daemon", "fields": null },
     "resume": { "direction": "ui->daemon", "fields": null },
     "get_state": { "direction": "ui->daemon", "fields": null, "note": "daemon replies with a state frame" }
@@ -112,6 +117,7 @@
     { "v": 1, "type": "set_squelch", "threshold": 0.035 },
     { "v": 1, "type": "set_callsign", "tail": "N532SL" },
     { "v": 1, "type": "set_logging", "enabled": true },
+    { "v": 1, "type": "set_font_size", "pt": 24 },
     { "v": 1, "type": "pause" },
     { "v": 1, "type": "resume" },
     { "v": 1, "type": "get_state" }

@@ -54,6 +54,7 @@ import logging
 import math
 import statistics
 import sys
+import tempfile
 import threading
 import time
 import wave
@@ -369,6 +370,8 @@ def run_harness(
     # --latency-out; the runtime records rows only when a collector is attached.
     latency_col = LatencyCollector() if cfg.latency_out is not None else None
 
+    logs_tmp = tempfile.TemporaryDirectory(prefix="atcaption-harness-logs-")
+
     runtime = DaemonRuntime(
         source=src,
         transcriber=stack.transcriber,
@@ -379,6 +382,7 @@ def run_harness(
         queue_maxsize=queue_maxsize,
         emit=emit,
         logger=log,
+        logs_dir=Path(logs_tmp.name),
         latency=latency_col,
     )
     ipc: IpcServer | None = None
@@ -416,6 +420,7 @@ def run_harness(
     finally:
         result.wall_sec = time.monotonic() - t0
         runtime.stop()
+        logs_tmp.cleanup()
         if latency_col is not None:
             # Dump after stop: wait() already drained the worker, but stop()
             # guarantees no straggler row can land mid-dump.

@@ -162,26 +162,40 @@ class FileReplaySource(AudioSource):
         next_due = time.monotonic()
         buf = bytearray()
         buf_off = 0
+        skip_bytes = 0
+        pass_bytes = (self._total_bytes or 0) + len(self._loop_gap)
         first_pass = True
 
         def _pace(chunk_len: int) -> None:
-            nonlocal next_due
+            nonlocal next_due, skip_bytes
             if not self.pacing:  # None/0 → fast, no sleeping
                 return
             frame_dt = (chunk_len / bytes_per_sec) / self.pacing
             now = time.monotonic()
-            if now - next_due > max(0.25, frame_dt * 4):
-                # Consumer paused (e.g. pause/resume); re-anchor clock instead
-                # of fast-forwarding the entire paused gap.
-                next_due = now
             next_due += frame_dt
+            lag = now - next_due
+            if lag > max(0.25, frame_dt * 4):
+                # Consumer paused (e.g. pause/resume); advance the replay cursor
+                # so resumed transcription stays aligned with real-time audio.
+                skip_frames = int(lag * self.pacing * bytes_per_sec) // self.frame_bytes
+                if skip_frames > 0:
+                    delta_bytes = skip_frames * self.frame_bytes
+                    skip_bytes += delta_bytes
+                    next_due += (delta_bytes / bytes_per_sec) / self.pacing
+                else:
+                    next_due = now
+                return
             delay = next_due - now
             if delay > 0:
                 time.sleep(delay)
 
         while self._opened:
-            if not first_pass and self._loop_gap:
-                buf.extend(self._loop_gap)
+            if not first_pass:
+                if self.loop and skip_bytes > 0 and pass_bytes > 0:
+                    skip_bytes %= pass_bytes
+                    skip_bytes -= skip_bytes % SAMPLE_WIDTH
+                if self._loop_gap:
+                    buf.extend(self._loop_gap)
             first_pass = False
             for seg in self._iter_pass_chunks():
                 if not self._opened:
@@ -190,6 +204,20 @@ class FileReplaySource(AudioSource):
                     continue
                 buf.extend(seg)
                 avail = len(buf) - buf_off
+                if skip_bytes > 0 and avail > 0:
+                    drop = min(avail, skip_bytes)
+                    drop -= drop % SAMPLE_WIDTH
+                    if drop > 0:
+                        buf_off += drop
+                        skip_bytes -= drop
+                        avail -= drop
+                    if buf_off >= len(buf):
+                        buf.clear()
+                        buf_off = 0
+                        continue
+                    elif buf_off >= 65_536:
+                        del buf[:buf_off]
+                        buf_off = 0
                 if avail >= self.frame_bytes:
                     n_frames = avail // self.frame_bytes
                     with memoryview(buf) as mv:
@@ -206,7 +234,15 @@ class FileReplaySource(AudioSource):
                     elif buf_off >= 65_536:
                         del buf[:buf_off]
                         buf_off = 0
-                    for frame in batch:
+                    idx = 0
+                    while idx < len(batch) and self._opened:
+                        if skip_bytes >= self.frame_bytes:
+                            skip_n = min(len(batch) - idx, skip_bytes // self.frame_bytes)
+                            skip_bytes -= skip_n * self.frame_bytes
+                            idx += skip_n
+                            continue
+                        frame = batch[idx]
+                        idx += 1
                         yield frame
                         _pace(len(frame))
             if not self.loop:
@@ -214,9 +250,14 @@ class FileReplaySource(AudioSource):
 
         rem = len(buf) - buf_off
         if rem > 0 and self._opened:
+            if skip_bytes > 0:
+                if skip_bytes >= rem:
+                    return
+                buf_off += skip_bytes - (skip_bytes % SAMPLE_WIDTH)
             tail = bytes(buf[buf_off:])
-            yield tail
-            _pace(len(tail))
+            if tail:
+                yield tail
+                _pace(len(tail))
 
     # -- introspection ----------------------------------------------------------
 

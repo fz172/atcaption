@@ -32,9 +32,9 @@ class AudioSource(abc.ABC):
 
     Lifecycle: ``open()`` → iterate ``frames()`` → ``close()`` (also usable
     as a context manager). ``frames()`` is a pull-based generator: the
-    consumer drives it. Stopping consumption stops production — for the ALSA
-    source the subprocess blocks on a full pipe, which is the pause
-    semantics of Q7 (capture halts while the UI is paused).
+    consumer drives it. Optional ``pause()`` / ``resume()`` hooks let live
+    hardware sources halt capture cleanly while paused so no stale buffered
+    audio replays on resume.
 
     **Device diagnostics (§5, §9):** sources that monitor hardware (levels,
     clipping, overruns, restarts) report through :attr:`diagnostics_hook` —
@@ -68,6 +68,13 @@ class AudioSource(abc.ABC):
     @abc.abstractmethod
     def close(self) -> None:
         """Release resources. Idempotent."""
+
+    def pause(self) -> None:
+        """Optional hook when capture pauses (e.g. halt live device capture so
+        no stale audio accumulates). Default is a no-op."""
+
+    def resume(self) -> None:
+        """Optional hook when capture resumes after ``pause()``. Default is a no-op."""
 
     # -- context manager ----------------------------------------------------
 

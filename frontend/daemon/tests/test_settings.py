@@ -30,7 +30,8 @@ def test_first_boot_defaults(store_path):
     store = SettingsStore(store_path)
     s = store.load()
     assert s == Settings()  # all defaults
-    assert s.radius_nm == 50.0 and s.squelch == 0.02 and s.font_size == 16
+    assert s.radius_nm == 50.0 and s.squelch == 0.0063 and s.font_size == 24
+    assert s.logging_enabled is True
     assert store.corrupt is False  # missing file ≠ corrupt
     assert store.last_load_error is None
 
@@ -159,9 +160,11 @@ def test_clamping_and_validation(store_path):
     s = store.apply(squelch=-1)  # below → floor
     assert s.squelch == 0.0005
     s = store.apply(font_size=999)
-    assert s.font_size == 48
+    assert s.font_size == 34
+    s = store.apply(font_size=4)
+    assert s.font_size == 18
     s = store.apply(font_size="huge")
-    assert s.font_size == 16  # unparseable → default, never a crash
+    assert s.font_size == 24  # unparseable → default, never a crash
 
 
 def test_half_present_coords_dropped(store_path):
@@ -183,9 +186,13 @@ def test_out_of_range_coords_dropped(store_path):
 
 
 def test_strict_bool_logging(store_path):
-    store_path.write_text(json.dumps({"v": SETTINGS_VERSION, "logging_enabled": "true"}))
+    store_path.write_text(json.dumps({"v": SETTINGS_VERSION, "logging_enabled": "false"}))
     s = SettingsStore(store_path).load()
-    assert s.logging_enabled is False  # string "true" is not a strict bool (§7.1 convention)
+    assert s.logging_enabled is True  # string "false" is not a strict bool (§7.1 convention)
+
+    store_path.write_text(json.dumps({"v": SETTINGS_VERSION, "logging_enabled": False}))
+    s_off = SettingsStore(store_path).load()
+    assert s_off.logging_enabled is False
 
 
 def test_apply_rejects_unknown_keys(store_path):

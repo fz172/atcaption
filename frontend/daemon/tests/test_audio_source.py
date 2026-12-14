@@ -218,3 +218,45 @@ def test_streaming_concatenation_matches_odd_boundaries_and_loops(tmp_path):
     chunk = b"".join(next(it) for _ in range(10))
     loop_src.close()
     assert len(chunk) >= len(s1) * 2 * 2
+
+
+def test_realtime_pacing_skips_elapsed_audio_during_pause(tmp_path):
+    # Four 0.4 s regions (1.6 s total) stamped with distinct sample values so we
+    # can assert which portion of the file is emitted after a simulated pause.
+    samples = [1000] * 6400 + [5000] * 6400 + [15000] * 6400 + [25000] * 6400
+    p = write_test_wav(tmp_path / "stamped.wav", samples)
+    src = FileReplaySource(p, pacing=1.0)
+
+    t0 = time.monotonic()
+    with src:
+        it = src.frames()
+        before = [next(it), next(it)]
+        assert pcm_to_samples(before[0])[0] == 1000
+
+        # Simulate user pausing transcription for 0.6 s while live playback continues.
+        time.sleep(0.6)
+        after = list(it)
+    elapsed = time.monotonic() - t0
+
+    total_bytes = sum(len(f) for f in before + after)
+    assert after, "expected trailing audio after 0.6 s pause in 1.6 s file"
+    assert pcm_to_samples(after[0])[0] >= 5000  # jumped past the first 0.4 s region
+    assert total_bytes < len(samples) * 2 * 0.75  # paused slice was skipped, not queued
+    assert 1.3 <= elapsed < 2.0  # total runtime tracks ~1.6 s wall clock, not 2.2 s
+
+
+def test_realtime_pause_past_eof_ends_cleanly(tmp_path):
+    samples = [2000] * int(0.4 * SAMPLE_RATE)
+    p = write_test_wav(tmp_path / "short.wav", samples)
+    src = FileReplaySource(p, pacing=1.0)
+
+    with src:
+        it = src.frames()
+        _ = next(it)
+        time.sleep(0.6)  # sleep past the 0.4 s EOF
+        t_drain = time.monotonic()
+        rest = list(it)
+        drain_sec = time.monotonic() - t_drain
+
+    assert rest == []
+    assert drain_sec < 0.2

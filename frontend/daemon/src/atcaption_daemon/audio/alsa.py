@@ -11,8 +11,9 @@ re-emit uniform :data:`FRAME_BYTES` frames. Nothing else in the pipeline
 knows the audio came from a sound card — the seam is exactly
 :class:`~atcaption_daemon.audio.base.AudioSource`.
 
-**Pause semantics (Q7):** when the runtime stops consuming, the pipe fills
-and ``arecord`` blocks on write — capture halts for free, no signalling.
+**Pause semantics (Q7):** ``pause()`` stops ``arecord`` and discards any
+buffered frames; ``resume()`` spawns a fresh ``arecord`` so zero stale audio
+or spurious ALSA overrun warnings occur when resuming.
 
 **Continuity & monitoring (§5):**
 
@@ -117,6 +118,8 @@ class AlsaLiveSource(AudioSource):
         self._stderr_thread: threading.Thread | None = None
         self._stderr_tail: deque[str] = deque(maxlen=8)  # watcher-retained fallback
         self._closing = False
+        self._paused = False
+        self._epoch = 0
         self._spawned_at = 0.0
         self._restarts = 0  # consecutive quick failures
         self._buf = bytearray()
@@ -137,6 +140,7 @@ class AlsaLiveSource(AudioSource):
         if self._proc is not None and self._proc.poll() is None:
             return  # already open (idempotent)
         self._closing = False
+        self._paused = False
         self._spawned_at = time.monotonic()
         self._proc = self._spawn()
         # Catch immediate failures (unknown/busy device) before "ready".
@@ -158,6 +162,22 @@ class AlsaLiveSource(AudioSource):
     def close(self) -> None:
         """Terminate the child and watcher threads. Idempotent."""
         self._closing = True
+        self._epoch += 1
+        self._stop_proc()
+
+    def pause(self) -> None:
+        """Stop ``arecord`` and discard buffered pre-pause audio (idempotent)."""
+        self._paused = True
+        self._epoch += 1
+        self._stop_proc()
+
+    def resume(self) -> None:
+        """Respawn ``arecord`` on a clean stream after ``pause()``."""
+        self._paused = False
+        if not self._closing:
+            self.open()
+
+    def _stop_proc(self) -> None:
         proc, self._proc = self._proc, None
         if proc is not None and proc.poll() is None:
             proc.terminate()
@@ -188,16 +208,19 @@ class AlsaLiveSource(AudioSource):
                         for i in range(n_frames)
                     ]
                 self._buf_off += n_frames * FRAME_BYTES
+                epoch = self._epoch
                 for frame in frames:
                     self._monitor_level(frame)
                     yield frame
+                    if self._epoch != epoch or self._closing or self._paused:
+                        break
             if self._buf_off >= len(self._buf):
                 self._buf.clear()
                 self._buf_off = 0
             elif self._buf_off >= _CHUNK_BYTES:
                 del self._buf[: self._buf_off]
                 self._buf_off = 0
-            if self._closing:
+            if self._closing or self._paused:
                 return
             proc = self._proc
             if proc is None or proc.stdout is None:
@@ -280,7 +303,7 @@ class AlsaLiveSource(AudioSource):
             fh = proc.stderr
             assert fh is not None
             try:
-                while not self._closing:
+                while not self._closing and not self._paused:
                     line = fh.readline()
                     if not line:
                         return

@@ -78,14 +78,29 @@ def run_one_utterance(tmp_path, logs_dir, *, settings_doc=None):
 
 
 # ---------------------------------------------------------------------------
-# default OFF (§9)
+# default ON (§9) + explicit OFF
 # ---------------------------------------------------------------------------
 
 
-def test_logging_off_by_default_writes_nothing(tmp_path):
+def test_logging_on_by_default_records_segment_and_transcript(tmp_path):
     logs = tmp_path / "logs"
     rt, stacks, source, tr, events = run_one_utterance(tmp_path, logs)
     rt.start()
+    assert rt.settings.logging_enabled is True
+    assert (logs / "segments").is_dir(), "default-on logging must start the recorder at boot"
+    assert wait_until(lambda: of_type(events, TranscriptFinal)), events
+    rt.stop()
+    assert len(list((logs / "segments").glob("*.wav"))) == 1
+    assert len(read_jsonl(logs / "transcripts.jsonl")) == 1
+
+
+def test_logging_disabled_in_settings_writes_nothing(tmp_path):
+    logs = tmp_path / "logs"
+    rt, stacks, source, tr, events = run_one_utterance(
+        tmp_path, logs, settings_doc={"v": 1, "logging_enabled": False}
+    )
+    rt.start()
+    assert rt.settings.logging_enabled is False
     assert wait_until(lambda: of_type(events, TranscriptFinal)), events
     rt.stop()
     assert not logs.exists(), "recorder must not touch the disk while disabled"
@@ -98,6 +113,7 @@ def test_logging_off_by_default_writes_nothing(tmp_path):
 
 def test_toggle_on_records_segment_transcript_and_events(tmp_path):
     logs = tmp_path / "logs"
+    (tmp_path / "settings.json").write_text(json.dumps({"v": 1, "logging_enabled": False}))
     source = TwoPhaseSource(ONE_UTTERANCE, [])  # held until logging is ON
     tr = FakeTranscriber(text="Cessna 123AB, maintain two seven zero.")
     rt, store, events = make_runtime(

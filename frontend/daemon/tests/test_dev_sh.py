@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import socket
@@ -56,7 +57,12 @@ def _run(args: list[str], timeout: int = 60, cwd: Path = REPO_ROOT) -> subproces
 def test_help_exits_zero():
     r = _run(["--help"])
     assert r.returncode == 0
-    assert "--no-ui" in r.stdout and "--wav" in r.stdout and "--skip-doctor" in r.stdout
+    assert (
+        "--no-ui" in r.stdout
+        and "--wav" in r.stdout
+        and "--skip-doctor" in r.stdout
+        and "--no-audio" in r.stdout
+    )
 
 
 def test_unknown_option_fails_fast():
@@ -107,12 +113,31 @@ def _kill_proc_group(proc: subprocess.Popen | None) -> None:
     proc.wait(timeout=10)
 
 
+def _make_fake_player(tmp_dir: Path) -> tuple[Path, Path, Path]:
+    """Create a silent fake audio player script that logs PID + WAV path until killed."""
+    player = tmp_dir / "fake_player.sh"
+    pid_file = tmp_dir / "player.pid"
+    log_file = tmp_dir / "player.log"
+    player.write_text(
+        "#!/usr/bin/env bash\n"
+        "trap 'exit 0' TERM INT\n"
+        f'echo "$$" > "{pid_file}"\n'
+        f'printf "%s\\n" "$1" >> "{log_file}"\n'
+        "sleep 60 &\n"
+        "wait $!\n",
+        encoding="utf-8",
+    )
+    player.chmod(0o755)
+    return player, pid_file, log_file
+
+
 @requires_real_stack
 def test_no_ui_session_serves_contract():
     """dev.sh --no-ui: doctor preflight + replay + transcript.final + clean exit."""
     assert DEFAULT_WAV.is_file()
     sock_dir = Path(tempfile.mkdtemp(prefix="atc-devsh-", dir="/tmp"))  # AF_UNIX length cap
     sock = sock_dir / "daemon.sock"
+    player, pid_file, log_file = _make_fake_player(sock_dir)
     proc: subprocess.Popen[str] | None = None
     try:
         proc = subprocess.Popen(
@@ -131,6 +156,7 @@ def test_no_ui_session_serves_contract():
             stderr=subprocess.STDOUT,
             text=True,
             cwd=str(sock_dir),
+            env={**os.environ, "ATCAPTION_DEV_PLAYER": str(player)},
             start_new_session=True,
         )
         assert proc.stdout is not None
@@ -158,15 +184,19 @@ def test_no_ui_session_serves_contract():
         assert "preflight: atcaption doctor --quick" in out
         assert "daemon ready" in out
         assert "replay complete" in out
+        # Real-time replay started audio playback and cleanup stopped the player.
+        assert log_file.is_file()
+        assert str(DEFAULT_WAV) in log_file.read_text(encoding="utf-8")
+        player_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        with pytest.raises(ProcessLookupError):
+            os.kill(player_pid, 0)
         # the daemon's own log carries the ready line + clean stop
         log = (sock_dir / "daemon.log").read_text()
         assert "atcaption-daemon ready" in log
         assert "stopped" in log
     finally:
         _kill_proc_group(proc)
-        for p in (sock, sock_dir / "daemon.log"):
-            p.unlink(missing_ok=True)
-        sock_dir.rmdir()
+        shutil.rmtree(sock_dir, ignore_errors=True)
 
 
 @requires_real_stack
@@ -174,6 +204,7 @@ def test_no_ui_stay_alive_holds_socket_until_sigterm():
     """dev.sh --stay-alive keeps the socket open after replay and cleans up on SIGTERM."""
     sock_dir = Path(tempfile.mkdtemp(prefix="atc-stay-", dir="/tmp"))
     sock = sock_dir / "daemon.sock"
+    player, _, log_file = _make_fake_player(sock_dir)
     proc: subprocess.Popen[str] | None = None
     try:
         proc = subprocess.Popen(
@@ -192,6 +223,7 @@ def test_no_ui_stay_alive_holds_socket_until_sigterm():
             stderr=subprocess.STDOUT,
             text=True,
             cwd=str(REPO_ROOT),
+            env={**os.environ, "ATCAPTION_DEV_PLAYER": str(player)},
             start_new_session=True,
         )
         deadline = time.monotonic() + 120
@@ -207,15 +239,52 @@ def test_no_ui_stay_alive_holds_socket_until_sigterm():
         assert proc.poll() is None
         state, _ = _read_state_and_final(sock, timeout=5, wait_for_final=False)
         assert len(state["messages"]) == 1
+        # Non-real-time pacing (--pacing 0) must not launch local audio playback.
+        assert not log_file.exists()
 
         proc.terminate()
         proc.communicate(timeout=20)
         assert not sock.exists()
     finally:
         _kill_proc_group(proc)
-        for p in (sock, sock_dir / "daemon.log"):
-            p.unlink(missing_ok=True)
-        sock_dir.rmdir()
+        shutil.rmtree(sock_dir, ignore_errors=True)
+
+
+@requires_real_stack
+def test_no_audio_flag_mutes_realtime_replay():
+    """dev.sh --no-audio suppresses local playback even at 1.0 real-time pacing."""
+    sock_dir = Path(tempfile.mkdtemp(prefix="atc-mute-", dir="/tmp"))
+    sock = sock_dir / "daemon.sock"
+    player, _, log_file = _make_fake_player(sock_dir)
+    proc: subprocess.Popen[str] | None = None
+    try:
+        proc = subprocess.Popen(
+            [
+                "bash",
+                str(DEV_SH),
+                "--no-ui",
+                "--skip-doctor",
+                "--pacing",
+                "1.0",
+                "--no-audio",
+                "--socket",
+                str(sock),
+                "--wav",
+                str(DEFAULT_WAV),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            cwd=str(REPO_ROOT),
+            env={**os.environ, "ATCAPTION_DEV_PLAYER": str(player)},
+            start_new_session=True,
+        )
+        out, _ = proc.communicate(timeout=90)
+        assert proc.returncode == 0, out
+        assert not log_file.exists()
+    finally:
+        _kill_proc_group(proc)
+        shutil.rmtree(sock_dir, ignore_errors=True)
 
 
 def _read_state_and_final(

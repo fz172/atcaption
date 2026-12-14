@@ -43,6 +43,7 @@ const Set<String> commandTypes = {
   'set_squelch',
   'set_callsign',
   'set_logging',
+  'set_font_size',
   'pause',
   'resume',
   'get_state',
@@ -263,6 +264,17 @@ class SetLogging implements Command {
   Map<String, dynamic> toJson() => _envelope(type, {'enabled': enabled});
 }
 
+class SetFontSize implements Command {
+  SetFontSize(this.pt);
+
+  @override
+  final String type = 'set_font_size';
+  final int pt;
+
+  @override
+  Map<String, dynamic> toJson() => _envelope(type, {'pt': pt});
+}
+
 class Pause implements Command {
   const Pause();
 
@@ -417,6 +429,12 @@ Command _decodeCommand(String t, Map<String, dynamic> d) {
       return SetCallsign(_str(d, 'tail', nonempty: true));
     case 'set_logging':
       return SetLogging(_bool(d, 'enabled'));
+    case 'set_font_size':
+      final pt = _int(d, 'pt');
+      if (pt <= 0) {
+        throw ContractError('set_font_size.pt must be > 0, got $pt');
+      }
+      return SetFontSize(pt);
     case 'pause':
       return const Pause();
     case 'resume':

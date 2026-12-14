@@ -29,11 +29,13 @@ from atcaption_daemon.ipc.contract import (
     Diagnostics,
     GetState,
     SetCallsign,
+    SetFontSize,
     SetLocation,
     SetSquelch,
     State,
     Status,
     TranscriptFinal,
+    TranscriptPartial,
 )
 from atcaption_daemon.ipc.server import IpcServer
 from atcaption_daemon.runtime import DaemonRuntime
@@ -94,12 +96,20 @@ class ScriptedSource(AudioSource):
         self._tail_frame = tone_frames(1)[0] if tail == "tone" else silence_frames(1)[0]
         self._done = threading.Event()
         self.pulled = 0
+        self.pause_calls = 0
+        self.resume_calls = 0
 
     def open(self) -> None:
         pass
 
     def close(self) -> None:
         self._done.set()
+
+    def pause(self) -> None:
+        self.pause_calls += 1
+
+    def resume(self) -> None:
+        self.resume_calls += 1
 
     def frames(self):
         for f in self._script:
@@ -168,6 +178,7 @@ def make_runtime(
 ) -> tuple[DaemonRuntime, SettingsStore, list]:
     store = SettingsStore(tmp_path / "settings.json")
     events = events if events is not None else []
+    kwargs.setdefault("logs_dir", tmp_path / "logs")
     rt = DaemonRuntime(
         source=source,
         transcriber=transcriber,
@@ -484,6 +495,7 @@ def test_pause_idle_stops_capture_and_resumes(tmp_path, stacks):
         assert rt.paused
         paused = [e for e in of_type(events, Status) if e.state == "paused"]
         assert paused and paused[-1].detail == ""
+        assert wait_until(lambda: source.pause_calls == 1, timeout=2.0)
 
         pulled = source.pulled
         time.sleep(0.3)
@@ -491,6 +503,7 @@ def test_pause_idle_stops_capture_and_resumes(tmp_path, stacks):
 
         rt.resume()
         assert not rt.paused
+        assert wait_until(lambda: source.resume_calls == 1, timeout=2.0)
         assert wait_until(lambda: source.pulled > pulled, timeout=2.0)  # capture restored
         # a listening status follows the paused one (badge restored)
         idx = max(i for i, e in enumerate(events) if isinstance(e, Status) and e.state == "paused")
@@ -692,3 +705,85 @@ def test_utc_start_matches_diaglog_wav_even_after_slow_inference(tmp_path, stack
     assert row["utc_start"] == final.utc_start
     compact = final.utc_start.replace(":", "").replace("-", "")
     assert row["audio_file"] == f"{compact}.wav"
+
+
+def test_set_font_size_persists_clamps_and_updates_state(tmp_path, stacks):
+    source = ScriptedSource(ONE_UTTERANCE)
+    tr = FakeTranscriber()
+    rt, store, _ = make_runtime(tmp_path, source, tr, stacks)
+    rt.start()
+    try:
+        assert rt.build_state().settings["font_size_pt"] == 24
+
+        ack = rt.handle_command(None, SetFontSize(pt=28))
+        assert isinstance(ack, Ack) and ack.ok
+        assert rt.build_state().settings["font_size_pt"] == 28
+        assert SettingsStore(store.path).load().font_size == 28
+
+        ack_hi = rt.handle_command(None, SetFontSize(pt=99))
+        assert isinstance(ack_hi, Ack) and ack_hi.ok
+        assert rt.build_state().settings["font_size_pt"] == 34
+
+        ack_lo = rt.handle_command(None, SetFontSize(pt=10))
+        assert isinstance(ack_lo, Ack) and ack_lo.ok
+        assert rt.build_state().settings["font_size_pt"] == 18
+    finally:
+        rt.stop()
+
+
+def test_location_faa_code_resolves_full_name_and_persists_across_restart(tmp_path, stacks):
+    source1 = ScriptedSource(ONE_UTTERANCE)
+    rt1, store1, _ = make_runtime(tmp_path, source1, FakeTranscriber(), stacks)
+    rt1.start()
+    try:
+        ack = rt1.handle_command(None, SetLocation(ident="E16"))
+        assert isinstance(ack, Ack) and ack.ok
+        state1 = rt1.build_state()
+        assert state1.settings["location"] == "KE16"
+        assert state1.settings["location_name"] == "San Martin Airport"
+        assert state1.settings["location_source"] == "manual"
+    finally:
+        rt1.stop()
+
+    # Fresh runtime instance reading the persisted settings.json from disk.
+    store2 = SettingsStore(store1.path)
+    rt2 = DaemonRuntime(
+        source=ScriptedSource(ONE_UTTERANCE),
+        transcriber=FakeTranscriber(),
+        settings_store=store2,
+        stack_manager=stacks,
+        version="test+model",
+    )
+    rt2.start()
+    try:
+        state2 = rt2.build_state()
+        assert state2.settings["location"] == "KE16"
+        assert state2.settings["location_name"] == "San Martin Airport"
+        assert state2.settings["location_source"] == "manual"
+    finally:
+        rt2.stop()
+
+
+def test_gate_open_emits_empty_partial_with_same_id_as_final(tmp_path, stacks):
+    gate = threading.Event()
+    source = ScriptedSource(ONE_UTTERANCE)
+    tr = FakeTranscriber(text="Cessna 123AB, cleared for takeoff.", block=gate)
+    rt, _, events = make_runtime(tmp_path, source, tr, stacks)
+    rt.start()
+    try:
+        assert tr.entered.wait(timeout=5.0), "transcriber never entered"
+        assert wait_until(lambda: len(of_type(events, TranscriptPartial)) >= 1, timeout=2.0)
+        partial = of_type(events, TranscriptPartial)[0]
+        assert partial.text == ""
+        assert partial.is_ownship is False
+        assert rt.rx == "transcribing"
+
+        gate.set()
+        assert wait_until(lambda: len(of_type(events, TranscriptFinal)) >= 1, timeout=5.0)
+        final = of_type(events, TranscriptFinal)[0]
+        assert final.id == partial.id
+        assert final.utc_start == partial.utc_start
+        assert wait_until(lambda: rt.rx == "listening", timeout=2.0)
+    finally:
+        gate.set()
+        rt.stop()

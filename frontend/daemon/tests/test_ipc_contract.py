@@ -23,6 +23,7 @@ from atcaption_daemon.ipc import (
     Pause,
     Resume,
     SetCallsign,
+    SetFontSize,
     SetHotwordRadius,
     SetLocation,
     SetLogging,
@@ -98,6 +99,7 @@ def _all_frames():
         SetSquelch(threshold=0.035),
         SetCallsign(tail="N532SL"),
         SetLogging(enabled=True),
+        SetFontSize(pt=24),
         Pause(),
         Resume(),
         GetState(),
@@ -204,6 +206,12 @@ def test_set_hotword_radius_rejects_nonpositive():
 def test_set_squelch_rejects_negative():
     with pytest.raises(ContractError, match=">= 0"):
         decode_line(json.dumps({"v": 1, "type": "set_squelch", "threshold": -0.1}))
+
+
+def test_set_font_size_rejects_invalid():
+    for bad in (0, -4, 24.5, True):
+        with pytest.raises(ContractError):
+            decode_line(json.dumps({"v": 1, "type": "set_font_size", "pt": bad}))
 
 
 def test_ack_rejects_unknown_cmd():

@@ -35,6 +35,7 @@ __all__ = [
     "find_airports_module",
     "find_by_ident",
     "generate_overlay",
+    "ident_candidates",
     "load_airport_records",
 ]
 
@@ -86,20 +87,47 @@ def load_airport_records(
     return mod.load_airport_index(path)
 
 
-def find_by_ident(records: list[Any], ident: str) -> Any | None:
-    """Case-insensitive exact ident lookup for the ``set_location`` command.
+def ident_candidates(ident: str) -> tuple[str, ...]:
+    """Candidate index keys in priority order for ICAO / US FAA LID lookup.
 
-    Returns the record or None (invalid idents are rejected by the caller —
-    §8/P1.6 done-when). Idents in the index are uppercase ICAO/FAA codes;
-    user input may be lower-case or padded.
+    Supports exact codes (``KE16``, ``KPAO``, ``PANC``, ``00A``), 3-char FAA
+    LIDs mapped to CONUS ``K`` (``E16`` → ``KE16``) or AK/HI ``P``
+    (``ANC`` → ``PANC``), and 4-char ``K``-prefixed queries whose index row
+    omits the prefix (``K00A`` → ``00A``).
     """
     if not ident:
-        return None
+        return ()
     key = ident.strip().upper()
     if not key:
+        return ()
+    cands: list[str] = [key]
+    if len(key) == 3:
+        cands.append(f"K{key}")
+        if key.isalpha():
+            cands.append(f"P{key}")
+    elif len(key) == 4 and key.startswith("K"):
+        cands.append(key[1:])
+    return tuple(cands)
+
+
+def find_by_ident(records: list[Any], ident: str) -> Any | None:
+    """Case-insensitive ICAO / FAA ident lookup for ``set_location``.
+
+    Checks :func:`ident_candidates` in priority order so an exact match always
+    wins before prefix expansion (e.g. ``E16`` resolves to ``KE16``). Returns
+    None when no candidate matches (invalid idents are rejected — §8/P1.6).
+    """
+    cands = ident_candidates(ident)
+    if not cands:
         return None
+    by_key: dict[str, Any] = {}
     for rec in records:
-        if rec.ident.strip().upper() == key:
+        k = rec.ident.strip().upper()
+        if k and k not in by_key:
+            by_key[k] = rec
+    for cand in cands:
+        rec = by_key.get(cand)
+        if rec is not None:
             return rec
     return None
 

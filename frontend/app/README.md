@@ -20,14 +20,14 @@ Flutter, check the flutterpi_tool changelog first (§2).
 ```sh
 # from this directory (fvm picks the pinned SDK from .fvmrc)
 fvm flutter pub get
-fvm flutter test                 # IPC contract suite vs frontend/ipc/contract.json golden samples
+fvm flutter test                 # 68 Dart tests: IPC contract, Unix socket client, highlighter, squelch, responsive UI
 fvm flutter analyze
-fvm flutter run -d macos         # dev loop against the local daemon (P2.5 dev.sh)
+fvm flutter run -d macos         # connects to daemon Unix socket (or --dart-define=ATCAPTION_MOCK=true for standalone mock)
 
 # Pi build (cross-compiles on the Mac; produces build/flutter-pi/pi5-64/)
 fvm flutter pub global activate flutterpi_tool   # once per SDK
 flutterpi_tool precache                             # once per machine
-flutterpi_tool build --arch=arm64 --cpu=pi5 --release
+fvm exec bash -c 'PATH="$HOME/.pub-cache/bin:$PATH" flutterpi_tool build --arch=arm64 --cpu=pi5 --release'
 ```
 
 The `pi5-64` bundle contains `app.so` (AOT snapshot), `libflutter_engine.so`
@@ -38,11 +38,29 @@ The `pi5-64` bundle contains `app.so` (AOT snapshot), `libflutter_engine.so`
 
 ```
 lib/
-  ipc/contract.dart    IPC wire contract — mirror of frontend/ipc/contract.json
-                       (Python side: frontend/daemon/src/atcaption_daemon/ipc/contract.py)
-  main.dart            app entry (placeholder until P3 — cockpit UI lands there)
+  ipc/
+    contract.dart              IPC wire contract — mirror of frontend/ipc/contract.json
+    client.dart                AF_UNIX JSONL client (UnixSocketBackend + resolveSocketPath)
+    mock_backend.dart          standalone mock backend (--dart-define=ATCAPTION_MOCK=true)
+  state/
+    cockpit_controller.dart    reactive state, 200-message cap, ack queue, settings sync
+    squelch_scale.dart         log/dBFS (-54..-12 dBFS) <-> RMS mapping
+  theme/
+    tokens.dart                dark cockpit design tokens (§3.3)
+  ui/
+    cockpit_screen.dart        header, recovery banner, transcript feed, bottom bar
+    message_card.dart          UTC card, ownship badge, LIVE STREAM border
+    transcript_highlighter.dart regex entity highlighter + UTC formatter
+    settings_sheet.dart        Cockpit (6 settings) + Diagnostics tabs
+    qwerty_keyboard.dart       in-app touch QWERTY keyboard (+ physical keyboard support)
+  main.dart                    landscape lock + backend wiring
 test/
-  ipc_contract_test.dart   golden-sample suite shared with the Python side
+  ipc_contract_test.dart       golden-sample suite shared with the Python side
+  ipc_client_test.dart         AF_UNIX socket connect + reconnect + get_state restore
+  transcript_highlighter_test.dart
+  squelch_scale_test.dart
+  cockpit_ui_test.dart         responsive 5"/7" landscape, feed, settings, recovery UX
+  widget_test.dart             MockBackend smoke test
 ```
 
 ## Constraints (from REQUIREMENTS §2–§3)

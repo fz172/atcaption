@@ -80,6 +80,7 @@ void main() {
       SetSquelch(0.035),
       SetCallsign('N532SL'),
       SetLogging(true),
+      SetFontSize(24),
       const Pause(),
       const Resume(),
       const GetState(),
@@ -216,6 +217,15 @@ void main() {
         throwsA(isA<ContractError>()),
       );
     });
+
+    for (final bad in <Object?>[0, -4, 24.5, true]) {
+      test('set_font_size: invalid pt $bad', () {
+        expect(
+          () => decode(jsonEncode({'v': contractVersion, 'type': 'set_font_size', 'pt': bad})),
+          throwsA(isA<ContractError>()),
+        );
+      });
+    }
 
     test('ack: unknown cmd', () {
       expect(

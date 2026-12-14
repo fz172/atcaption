@@ -1,4 +1,4 @@
-"""Diagnostic logging (REQUIREMENTS §9, task P1.11) — toggle-gated, default OFF.
+"""Diagnostic logging (REQUIREMENTS §9, task P1.11) — toggle-gated, default ON.
 
 When enabled, the daemon records for post-flight diagnosis under one root
 directory (default ``/var/lib/atcaption/logs`` on the Pi, configurable via
@@ -45,6 +45,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import sys
 import threading
 import time
 import wave
@@ -58,6 +60,7 @@ __all__ = [
     "DEFAULT_MAX_AUDIO_SEC",
     "DEFAULT_MAX_BYTES",
     "DiagnosticRecorder",
+    "default_logs_dir",
     "settings_snapshot_hash",
 ]
 
@@ -65,6 +68,20 @@ _LOG = logging.getLogger("atcaption_daemon.diaglog")
 
 #: §9 default location on the Pi (configurable via ``settings.logs_dir``).
 DEFAULT_LOGS_DIR = Path("/var/lib/atcaption/logs")
+
+
+def default_logs_dir() -> Path:
+    """Platform-appropriate default log root (§9).
+
+    Uses ``/var/lib/atcaption/logs`` on Linux (Raspberry Pi) and an
+    XDG state directory on macOS dev hosts so default-ON logging is writable
+    without root permissions.
+    """
+    if sys.platform.startswith("linux"):
+        return DEFAULT_LOGS_DIR
+    xdg = os.environ.get("XDG_STATE_HOME")
+    base = Path(xdg) if xdg else Path.home() / ".local" / "state"
+    return base / "atcaption" / "logs"
 
 #: Rolling cap: ≈2 flight-hours of gated audio (16 kHz × 2 B = 32 KB/s).
 DEFAULT_MAX_AUDIO_SEC = 2 * 3600

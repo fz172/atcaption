@@ -212,18 +212,17 @@ class HotwordStackManager:
             return self._stack
 
     def find_airport(self, ident: str):
-        """Case-insensitive ident lookup in the loaded airport index.
+        """Case-insensitive ICAO / FAA ident lookup in the loaded airport index.
 
-        Backs the ``set_location`` command (§8): None when the ident is not
-        in the index — the caller rejects, it never guesses. Returns None
-        when no index was loaded (:code:`load_index=False`).
+        Backs the ``set_location`` command (§8): tries :func:`ident_candidates`
+        in priority order (so ``E16`` resolves to ``KE16``), returning None when
+        not found — the caller rejects, it never guesses.
         """
-        if not ident:
-            return None
-        key = ident.strip().upper()
-        if not key:
-            return None
-        return self._by_ident.get(key)
+        for cand in overlay_mod.ident_candidates(ident):
+            rec = self._by_ident.get(cand)
+            if rec is not None:
+                return rec
+        return None
 
     def update(
         self,

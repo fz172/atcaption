@@ -7,10 +7,10 @@
 #
 # One session, sane defaults, clean shutdown: the daemon replays the shortest
 # committed ATC asset (3.7 s total / 2.6 s gated, WER 0.0 — "42, climb and
-# maintain 15,000.") at real-time pace and serves the §7.1 IPC contract on a
-# per-user dev socket; the Flutter UI is pointed at that socket via
-# --dart-define=ATCAPTION_SOCKET=<path> (the P3.3 IPC client reads this
-# define; harmless until it exists). Ctrl-C or quitting the UI stops both.
+# maintain 15,000.") at real-time pace, plays it locally when pacing is 1×,
+# and serves the §7.1 IPC contract on a per-user dev socket; the Flutter UI is
+# pointed at that socket via --dart-define=ATCAPTION_SOCKET=<path>. Ctrl-C or
+# quitting the UI stops both.
 #
 # Preflight runs `atcaption doctor --quick` (P2.4) so a broken environment
 # fails here with an actionable report instead of mid-replay; --skip-doctor
@@ -41,11 +41,13 @@ Options:
   --device <id>     flutter device id (default: macos)
   --stay-alive      keep the daemon and socket open after replay finishes (auto-enabled with UI)
   --loop            repeat WAV replay continuously until stopped
+  --no-audio        mute local audio playback during real-time replay
   --no-ui           daemon only — headless pipeline iteration/verification
   --skip-doctor     skip the 'atcaption doctor --quick' preflight
   -h, --help        show this help
 
-The UI receives the socket path via --dart-define=ATCAPTION_SOCKET=<path>.
+Local audio plays automatically when pacing is real-time (1.0) unless --no-audio
+is passed. The UI receives the socket path via --dart-define=ATCAPTION_SOCKET=<path>.
 Daemon output goes to <socket-dir>/daemon.log (the UI owns this terminal so
 hot reload works).
 EOF
@@ -58,6 +60,7 @@ DEVICE="macos"
 WITH_UI=1
 STAY_ALIVE=0
 LOOP=0
+PLAY_AUDIO=1
 SKIP_DOCTOR=0
 SOCKET=""
 
@@ -76,6 +79,7 @@ while [[ $# -gt 0 ]]; do
     --device)      need_val $# "${2:-}" "$1"; DEVICE="$2"; shift 2 ;;
     --stay-alive)  STAY_ALIVE=1; shift ;;
     --loop)        LOOP=1; shift ;;
+    --no-audio)    PLAY_AUDIO=0; shift ;;
     --no-ui)       WITH_UI=0; shift ;;
     --skip-doctor) SKIP_DOCTOR=1; shift ;;
     -h|--help)     usage; exit 0 ;;
@@ -130,7 +134,7 @@ fi
 mkdir -p "$SOCKET_DIR"
 rm -f "$DAEMON_LOG"
 
-DAEMON_ARGS=(--source "file:$WAV_PATH" --pacing "$PACING" --socket "$SOCKET")
+DAEMON_ARGS=(--source "file:$WAV_PATH" --pacing "$PACING" --socket "$SOCKET" --logs-dir "$SOCKET_DIR/logs")
 if [[ "$LOOP" == 1 ]]; then
   DAEMON_ARGS+=(--loop)
 elif [[ "$WITH_UI" == 1 || "$STAY_ALIVE" == 1 ]]; then
@@ -138,6 +142,75 @@ elif [[ "$WITH_UI" == 1 || "$STAY_ALIVE" == 1 ]]; then
 fi
 
 OWNED_SOCKET=0
+AUDIO_PID=""
+
+is_realtime_pacing() {
+  awk -v p="$1" 'BEGIN { exit !(p ~ /^[0-9]+(\.[0-9]+)?$/ && (p + 0) == 1) }'
+}
+
+start_audio_playback() {
+  [[ "$PLAY_AUDIO" == 1 ]] || return 0
+  is_realtime_pacing "$PACING" || return 0
+
+  local -a PLAYER_CMD
+  if [[ -n "${ATCAPTION_DEV_PLAYER:-}" ]]; then
+    PLAYER_CMD=("$ATCAPTION_DEV_PLAYER")
+  elif command -v afplay >/dev/null 2>&1; then
+    PLAYER_CMD=(afplay)
+  elif command -v paplay >/dev/null 2>&1; then
+    PLAYER_CMD=(paplay)
+  elif command -v aplay >/dev/null 2>&1; then
+    PLAYER_CMD=(aplay -q)
+  elif command -v ffplay >/dev/null 2>&1; then
+    PLAYER_CMD=(ffplay -nodisp -autoexit -loglevel quiet)
+  else
+    echo "==> audio: no local player found (afplay/paplay/aplay/ffplay); continuing muted"
+    return 0
+  fi
+
+  local loop_note=""
+  [[ "$LOOP" == 1 ]] && loop_note=" (loop)"
+  echo "==> audio: playing '$WAV_PATH' via ${PLAYER_CMD[0]}${loop_note}"
+
+  set -m
+  if [[ "$LOOP" == 1 ]]; then
+    (
+      child_pid=""
+      trap '[[ -n "$child_pid" ]] && kill "$child_pid" 2>/dev/null || true; exit 0' TERM INT
+      while true; do
+        "${PLAYER_CMD[@]}" "$WAV_PATH" </dev/null >/dev/null 2>&1 &
+        child_pid=$!
+        wait "$child_pid" || true
+        child_pid=""
+        sleep 1.5 &
+        child_pid=$!
+        wait "$child_pid" || true
+        child_pid=""
+      done
+    ) </dev/null >/dev/null 2>&1 &
+    AUDIO_PID=$!
+  else
+    "${PLAYER_CMD[@]}" "$WAV_PATH" </dev/null >/dev/null 2>&1 &
+    AUDIO_PID=$!
+  fi
+  set +m
+}
+
+stop_audio_playback() {
+  if [[ -n "${AUDIO_PID:-}" ]] && kill -0 "$AUDIO_PID" 2>/dev/null; then
+    echo "==> stopping audio playback (pid $AUDIO_PID)"
+    kill -TERM -- "-$AUDIO_PID" 2>/dev/null || kill -TERM "$AUDIO_PID" 2>/dev/null || true
+    local i=0
+    while kill -0 "$AUDIO_PID" 2>/dev/null && [[ $i -lt 10 ]]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    kill -KILL -- "-$AUDIO_PID" 2>/dev/null || kill -KILL "$AUDIO_PID" 2>/dev/null || true
+    wait "$AUDIO_PID" 2>/dev/null || true
+  fi
+  AUDIO_PID=""
+}
+
 echo "==> daemon: replay '$WAV_PATH' at pacing ${PACING}x → socket $SOCKET"
 echo "    daemon log: $DAEMON_LOG"
 set -m
@@ -149,6 +222,7 @@ set +m
 cleanup() {
   rc=$?
   trap - EXIT INT TERM
+  stop_audio_playback
   if [[ -n "${DAEMON_PID:-}" ]] && kill -0 "$DAEMON_PID" 2>/dev/null; then
     echo "==> stopping daemon (pid $DAEMON_PID)"
     kill -TERM -- "-$DAEMON_PID" 2>/dev/null || kill -TERM "$DAEMON_PID" 2>/dev/null || true
@@ -180,10 +254,11 @@ while [[ ! -S "$SOCKET" ]]; do
     tail -n 20 "$DAEMON_LOG" >&2
     exit 1
   fi
-  sleep 0.2
+  sleep 0.05
 done
 OWNED_SOCKET=1
 echo "==> daemon ready: $SOCKET"
+start_audio_playback
 
 # --- UI (foreground: hot reload needs the TTY) --------------------------------------
 if [[ "$WITH_UI" == 0 ]]; then

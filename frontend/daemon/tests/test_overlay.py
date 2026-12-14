@@ -39,8 +39,34 @@ def test_find_by_ident_case_and_space_insensitive(env):
         assert ov.find_by_ident(records, query) is kphf
 
 
+def test_find_by_ident_supports_both_icao_and_faa_codes(env):
+    _, records, _ = env
+    ke16 = ov.find_by_ident(records, "KE16")
+    assert ke16 is not None
+    assert ke16.name == "San Martin Airport"
+    assert ov.find_by_ident(records, "E16") is ke16
+    assert ov.find_by_ident(records, "e16") is ke16
+
+    kpao = ov.find_by_ident(records, "KPAO")
+    assert kpao is not None
+    assert ov.find_by_ident(records, "PAO") is kpao
+
+    ksql = ov.find_by_ident(records, "KSQL")
+    assert ksql is not None
+    assert ov.find_by_ident(records, "SQL") is ksql
+
+    panc = ov.find_by_ident(records, "PANC")
+    assert panc is not None
+    assert ov.find_by_ident(records, "ANC") is panc
+
+    k00a = ov.find_by_ident(records, "K00A")
+    assert k00a is not None and k00a.ident == "00A"
+    assert ov.find_by_ident(records, "00A") is k00a
+
+
 def test_find_by_ident_rejects_invalid(env):
     _, records, _ = env
+    assert ov.find_by_ident(records, "KXYZ") is None
     assert ov.find_by_ident(records, "NOTANAIRPORT") is None
     assert ov.find_by_ident(records, "") is None
     assert ov.find_by_ident(records, "   ") is None

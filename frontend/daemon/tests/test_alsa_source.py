@@ -71,6 +71,11 @@ if mode == "emit_overrun":
 if mode == "clip":
     emit(0.4, amp=32767)
     time.sleep(30)
+if mode == "stamped_by_spawn":
+    val = 1000 if spawn_n == 0 else 5000
+    sys.stdout.buffer.write(struct.pack("<h", val) * int(16000 * 0.3))
+    sys.stdout.buffer.flush()
+    time.sleep(30)
 emit(0.3)
 time.sleep(30)  # emit_block: data sits in the pipe, child stays alive
 """
@@ -357,3 +362,34 @@ def test_restart_clears_leftover_odd_bytes(monkeypatch):
     got = next(it)
     assert got == frame
     src.close()
+
+
+def test_pause_stops_arecord_discards_buffered_frames_and_resume_spawns_fresh(
+    fake_arecord, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("FAKE_MODE", "stamped_by_spawn")
+    src = make_source(fake_arecord, max_restarts=0)
+    diags: list[tuple[str, str]] = []
+    src.diagnostics_hook = lambda level, msg: diags.append((level, msg))
+    src.open()
+    try:
+        it = src.frames()
+        first = next(it)
+        second = next(it)
+        assert struct.unpack_from("<h", first)[0] == 1000
+        assert struct.unpack_from("<h", second)[0] == 1000
+
+        src.pause()
+        assert src._proc is None
+        assert len(src._buf) == 0
+        assert src.restart_count == 0
+        assert not [d for d in diags if d[0] in ("warn", "error")]
+
+        src.resume()
+        assert src._proc is not None
+        assert int((tmp_path / "spawn-count").read_text()) == 2
+
+        resumed = next(it)
+        assert struct.unpack_from("<h", resumed)[0] == 5000
+    finally:
+        src.close()
