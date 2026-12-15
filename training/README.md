@@ -86,7 +86,7 @@ step 8 (LoRA training) uses the `.venv-cohere` 5.x stack (`.venv-cohere/bin/atca
 
 ### Step 1: Collect Raw Audio (`training/raw/`)
 Place raw recordings directly in `training/raw/` (no nested directory structure required):
-- **LiveATC.net archives:** Keep LiveATC's original filenames (e.g., `KPAO2-Twr-Dec-07-2026-1600Z.mp3`). The pipeline automatically extracts `airport`, `mount`, `facility`, ISO `recording_date`, and `utc_time`.
+- **LiveATC.net archives:** Keep LiveATC's original filenames (e.g., `KPAO2-Twr-Dec-07-2026-1600Z.mp3`). The pipeline automatically extracts `airport`, `mount`, `facility`, ISO `recording_date`, and `utc_time`. Both naming generations are supported: legacy `KPAO2-Twr-Dec-07-2026-1600Z.mp3` and current `KLGB1-ES-Twr1-119.400-Dec-11-2026-1830Z.mp3` / `KMRY-Dec-11-2026-1800Z.mp3` (facility segment optional, dots allowed in frequency fields; missing facility records as `UNKNOWN`).
 - **Cockpit 3.5mm / video audio recordings:** Supported in `.wav`, `.mp3`, `.m4a`, `.flac`, `.webm`, `.opus`, `.ogg`, or `.mp4`.
 
 > **Tip:** Keep audio from **separate recording days/sessions** isolated for your held-out `test/` set so controller voices, ATIS codes, and active runways do not leak into training.

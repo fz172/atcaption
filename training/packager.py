@@ -53,13 +53,17 @@ def package_dataset(
     if not valid_rows:
         raise ValueError(f"No valid transcribed rows found in {input_csv}")
 
-    # Group by recording day when known (so multiple archives from the same
-    # controller/date never split across train/test), else by source_file.
-    sessions: dict[tuple[str, str], list[dict[str, str]]] = defaultdict(list)
+    # Group into leakage-isolated sessions: same recording day + airport = one
+    # session (same controller voice, ATIS code, and active runways never split
+    # across train/test), while separate airports on the same day are independent
+    # sessions. Unknown-date rows (e.g. cockpit recordings) isolate by source_file.
+    sessions: dict[tuple[str, ...], list[dict[str, str]]] = defaultdict(list)
     for row in valid_rows:
         rec_date = (row.get("recording_date") or "UNKNOWN").strip() or "UNKNOWN"
         src_file = (row.get("source_file") or "UNKNOWN").strip() or "UNKNOWN"
-        session_key = ("date", rec_date) if rec_date != "UNKNOWN" else ("source", src_file)
+        airport = (row.get("airport") or "UNKNOWN").strip() or "UNKNOWN"
+        session_key = ("date", rec_date, airport) if rec_date != "UNKNOWN" else ("source", src_file)
+        row["_session"] = session_key
         sessions[session_key].append(row)
 
     sorted_sessions = sorted(sessions.items(), key=lambda kv: len(kv[1]), reverse=True)
@@ -90,10 +94,8 @@ def package_dataset(
     (out_dir / "test").mkdir(parents=True, exist_ok=True)
 
     metadata_entries: list[dict[str, str]] = []
-    train_sources: set[str] = set()
-    test_sources: set[str] = set()
-    train_dates: set[str] = set()
-    test_dates: set[str] = set()
+    train_sessions: set[tuple[str, ...]] = set()
+    test_sessions: set[tuple[str, ...]] = set()
 
     for split_name, split_rows in (("train", train_rows), ("test", test_rows)):
         for idx, row in enumerate(split_rows):
@@ -108,16 +110,10 @@ def package_dataset(
             shutil.copy2(src_wav, dest_wav)
 
             metadata_entries.append({"file_name": dest_name, "transcription": row["_clean_text"]})
-            src_key = row.get("source_file", "UNKNOWN")
-            rec_date = (row.get("recording_date") or "UNKNOWN").strip() or "UNKNOWN"
             if split_name == "train":
-                train_sources.add(src_key)
-                if rec_date != "UNKNOWN":
-                    train_dates.add(rec_date)
+                train_sessions.add(row["_session"])
             else:
-                test_sources.add(src_key)
-                if rec_date != "UNKNOWN":
-                    test_dates.add(rec_date)
+                test_sessions.add(row["_session"])
 
     metadata_csv = out_dir / "metadata.csv"
     with open(metadata_csv, "w", newline="", encoding="utf-8") as f:
@@ -127,11 +123,10 @@ def package_dataset(
 
     qa_report = validate_audiofolder(out_dir)
     if len(sorted_sessions) > 1:
-        overlap_src = train_sources & test_sources
-        overlap_dates = train_dates & test_dates
-        if overlap_src or overlap_dates:
+        overlap_sessions = train_sessions & test_sessions
+        if overlap_sessions:
             raise AssertionError(
-                f"Session leakage detected across train/test: sources={overlap_src}, dates={overlap_dates}"
+                f"Session leakage detected across train/test: shared sessions={sorted(overlap_sessions)}"
             )
 
     return {

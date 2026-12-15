@@ -7,9 +7,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+# LiveATC archive stems come in two generations:
+#   legacy:  KPAO2-Twr-Dec-07-2026-1600Z.mp3             (mount + facility)
+#   current: KLGB1-ES-Twr1-119.400-Dec-11-2026-1830Z.mp3 (sub-facility + frequency; dots allowed)
+#            KMRY-Dec-11-2026-1800Z.mp3                  (facility omitted entirely)
+# so the facility segment is optional and may contain dots (e.g. radio frequencies).
 _LIVEATC_STEM_RE = re.compile(
     r"^(?P<mount>(?P<airport>[A-Z0-9]{3,4})\d*)"
-    r"-(?P<facility>[A-Za-z0-9_-]+)"
+    r"(?:-(?P<facility>[A-Za-z0-9][A-Za-z0-9._-]*))?"
     r"-(?P<month>[A-Z][a-z]{2})-(?P<day>\d{2})-(?P<year>\d{4})"
     r"-(?P<utc_time>\d{4})Z$"
 )
@@ -98,7 +103,7 @@ def parse_liveatc_filename(path: Path) -> ArchiveMeta:
         source_path=str(path),
         airport=match.group("airport").upper(),
         mount=match.group("mount").upper(),
-        facility=match.group("facility"),
+        facility=match.group("facility") or "UNKNOWN",
         recording_date=iso_date,
         utc_time=f"{match.group('utc_time')}Z",
     )

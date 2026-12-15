@@ -476,6 +476,91 @@ _HTML_PAGE = """<!DOCTYPE html>
     outline: none;
     border-color: var(--accent);
   }
+  .chip-bar {
+    margin-top: 10px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .chip-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .chip-group-label {
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    min-width: 72px;
+    flex-shrink: 0;
+  }
+  .chip-items {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-size: 0.78rem;
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+  }
+  .chip:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .chip.custom { background: #1b2836; }
+  .chip-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    font-size: 0.72rem;
+    line-height: 1;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .chip-remove:hover {
+    color: var(--red);
+    background: rgba(239, 68, 68, 0.18);
+  }
+  .chip-add-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .chip-add-row input {
+    background: #0b0f14;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    color: var(--text);
+    padding: 5px 9px;
+    font-size: 0.82rem;
+    width: 190px;
+  }
+  .chip-add-row input:focus { outline: none; border-color: var(--accent); }
+  .chip-add-row input.dupe { border-color: var(--amber); }
+  .chip-hint {
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
   .draft-box {
     margin-top: 12px;
     background: var(--panel-2);
@@ -657,6 +742,26 @@ _HTML_PAGE = """<!DOCTYPE html>
         <span id="positionLabel">0 / 0</span>
       </label>
       <textarea id="transcriptInput" spellcheck="false" placeholder="Edit verbatim transcription here..."></textarea>
+
+      <div class="chip-bar">
+        <div class="chip-group">
+          <span class="chip-group-label">Phonetics</span>
+          <span class="chip-items" id="phoneticChipList"></span>
+        </div>
+        <div class="chip-group">
+          <span class="chip-group-label">Airports</span>
+          <span class="chip-items" id="airportChipList"></span>
+        </div>
+        <div class="chip-group">
+          <span class="chip-group-label">Custom</span>
+          <span class="chip-items" id="customChipList"></span>
+        </div>
+        <div class="chip-add-row">
+          <input type="text" id="customChipInput" placeholder="Add custom chip..." maxlength="40" />
+          <button type="button" id="addCustomChipBtn">Add</button>
+          <span class="chip-hint">Clicking a chip replaces the highlighted text (or inserts at the cursor).</span>
+        </div>
+      </div>
 
       <div class="draft-box">
         <div class="draft-header">
@@ -963,6 +1068,121 @@ el("useAltBtn").onclick = () => {
   const clip = state.clips.find((c) => c.clip_id === state.currentClipId);
   if (clip && clip.alt_draft) el("transcriptInput").value = clip.alt_draft;
 };
+
+// ---------------------------------------------------------------------------
+// Quick-insert chips: clicking a chip replaces the textarea selection (or
+// inserts at the cursor) with NATO phonetics, common airport names, or
+// user-defined custom chips. Custom chips persist in localStorage.
+// ---------------------------------------------------------------------------
+const PHONETIC_CHIPS = [
+  "Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf", "Hotel",
+  "India", "Juliett", "Kilo", "Lima", "Mike", "November", "Oscar", "Papa",
+  "Quebec", "Romeo", "Sierra", "Tango", "Uniform", "Victor", "Whiskey",
+  "X-ray", "Yankee", "Zulu",
+];
+const AIRPORT_CHIPS = ["San Martin", "Palo Alto", "Long Beach"];
+const CUSTOM_CHIPS_KEY = "atcaption.audit.customChips";
+
+let customChips = (() => {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(CUSTOM_CHIPS_KEY) || "[]");
+    return Array.isArray(parsed) ? parsed.filter((c) => typeof c === "string" && c.trim()) : [];
+  } catch {
+    return [];
+  }
+})();
+
+function saveCustomChips() {
+  try {
+    localStorage.setItem(CUSTOM_CHIPS_KEY, JSON.stringify(customChips));
+  } catch {
+    /* storage unavailable (private mode): chips stay session-only */
+  }
+}
+
+function replaceSelectionWith(text) {
+  const ta = el("transcriptInput");
+  const start = ta.selectionStart;
+  const end = ta.selectionEnd;
+  ta.value = ta.value.slice(0, start) + text + ta.value.slice(end);
+  const cursor = start + text.length;
+  ta.focus();
+  ta.setSelectionRange(cursor, cursor);
+}
+
+function makeChip(text, removable) {
+  const chip = document.createElement("span");
+  chip.className = "chip" + (removable ? " custom" : "");
+  chip.appendChild(document.createTextNode(text));
+  chip.title = removable
+    ? "Replace selected text / insert at cursor (click \u00d7 to remove)"
+    : "Replace selected text / insert at cursor";
+  // preventDefault on mousedown keeps the textarea focused so its selection
+  // survives the chip click.
+  chip.addEventListener("mousedown", (e) => e.preventDefault());
+  chip.addEventListener("click", () => replaceSelectionWith(text));
+  if (removable) {
+    const remove = document.createElement("span");
+    remove.className = "chip-remove";
+    remove.textContent = "\u00d7";
+    remove.title = "Remove custom chip";
+    remove.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    remove.addEventListener("click", (e) => {
+      e.stopPropagation();
+      customChips = customChips.filter((c) => c !== text);
+      saveCustomChips();
+      renderCustomChips();
+    });
+    chip.appendChild(remove);
+  }
+  return chip;
+}
+
+function renderCustomChips() {
+  const list = el("customChipList");
+  list.replaceChildren();
+  for (const text of customChips) {
+    list.appendChild(makeChip(text, true));
+  }
+}
+
+function initChips() {
+  const phonetics = el("phoneticChipList");
+  for (const word of PHONETIC_CHIPS) phonetics.appendChild(makeChip(word, false));
+  const airports = el("airportChipList");
+  for (const name of AIRPORT_CHIPS) airports.appendChild(makeChip(name, false));
+  renderCustomChips();
+
+  const input = el("customChipInput");
+  const addChip = () => {
+    const text = input.value.trim();
+    if (!text) return;
+    const dupe = [...PHONETIC_CHIPS, ...AIRPORT_CHIPS, ...customChips]
+      .some((existing) => existing.toLowerCase() === text.toLowerCase());
+    if (dupe) {
+      input.classList.add("dupe");
+      setTimeout(() => input.classList.remove("dupe"), 700);
+      return;
+    }
+    customChips.push(text);
+    saveCustomChips();
+    renderCustomChips();
+    input.value = "";
+    input.focus();
+  };
+  el("addCustomChipBtn").onclick = addChip;
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      addChip();
+    }
+  });
+}
+
+initChips();
 
 el("prevBtn").onclick = () => stepClip(-1);
 el("nextBtn").onclick = () => stepClip(1);
