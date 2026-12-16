@@ -56,5 +56,25 @@ void main() {
       expect(highlighted.single.text, 'Runway 32');
       expect(highlighted.single.style?.color, CockpitTokens.primaryAccent);
     });
+
+    test('highlights spoken N-number ownship, spoken runway suffix, and 4-digit altimeter', () {
+      const text =
+          'November 532 Sierra Lima and 532 Sierra Lima, Runway 14 Left, altimeter 3029.';
+      final spans = buildRichTranscriptSpans(
+        text,
+        callsign: 'N532SL',
+        primaryAccent: CockpitTokens.primaryAccent,
+        alertAccent: CockpitTokens.alertAccent,
+      );
+
+      final styled = spans.where((s) => s.style != null).toList();
+      final byText = {for (final s in styled) s.text!: s.style!.color};
+
+      expect(byText['November 532 Sierra Lima'], CockpitTokens.alertAccent);
+      expect(byText['532 Sierra Lima'], CockpitTokens.alertAccent);
+      expect(byText['Runway 14 Left'], CockpitTokens.primaryAccent);
+      expect(byText['altimeter 3029'], CockpitTokens.primaryAccent);
+      expect(spans.map((s) => s.text).join(), text);
+    });
   });
 }

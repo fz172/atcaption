@@ -62,6 +62,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence
 
+from atcaption_daemon import shared
 from atcaption_daemon.audio.gate import EnergyGate, UtteranceSegment
 from atcaption_daemon.diaglog import DiagnosticRecorder, default_logs_dir, settings_snapshot_hash
 from atcaption_daemon.gps import GPS_STALE_SEC, GpsFix, GpsSource, overlay_rebuild_needed
@@ -861,11 +862,20 @@ class DaemonRuntime:
         duration = result.audio_duration_sec
         if duration is None:
             duration = seg.duration_sec
-        proc = process_final(result.text, duration_sec=duration)
+        callsign = self._settings.callsign
+        pp_mod = shared.postprocess_module()
+        ctx = pp_mod.PostProcessContext(
+            mode="display",
+            active_airport=getattr(stack, "active_airport", None),
+            nearby_airports=getattr(stack, "overlay_airports", ()),
+            active_runways=getattr(stack, "active_runways", ()),
+            callsign=callsign or None,
+            duration_sec=duration,
+        )
+        proc = process_final(result.text, duration_sec=duration, context=ctx)
         t_final = time.monotonic()
         e2e_ms_exact = max(0.0, (t_final - p.t_submit) * 1000.0)
         latency_ms = int(e2e_ms_exact)
-        callsign = self._settings.callsign
         is_ownship = matches_ownship(proc.text, callsign) if callsign else False
         final = TranscriptFinal(
             id=p.utter_id or uuid.uuid4().hex,

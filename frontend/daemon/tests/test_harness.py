@@ -214,7 +214,7 @@ def test_harness_fast_e2e(tmp_path: Path):
 
 def test_harness_realtime_pacing(tmp_path: Path):
     # 0.3 lead + 0.8 tone + 0.5 tail = 1.6 s of audio at 1× → wall ≥ ~1.6 s
-    wav = speech_wav(tmp_path / "a.wav")
+    wav = speech_wav(tmp_path / "a.wav", tail=0.7)
     cfg = make_cfg(tmp_path, [wav], pacing=1.0)
     res = run_harness(cfg, stack=fake_stack())
     assert res.finals == 1
@@ -225,7 +225,7 @@ def test_harness_pads_reach_the_pipeline(tmp_path: Path):
     """§11.2 gate exercise: sub-squelch pads leave gating untouched (one
     utterance); pads ABOVE the squelch open the gate on the noise itself —
     the loud tail pad outlives the hangover and re-opens, giving two."""
-    wav = speech_wav(tmp_path / "a.wav")
+    wav = speech_wav(tmp_path / "a.wav", tail=0.7)
     stack_quiet = fake_stack()
     res_quiet = run_harness(
         make_cfg(tmp_path, [wav], pacing=None, pad_sec=0.5, pad_noise_amp=0.005),
@@ -239,9 +239,9 @@ def test_harness_pads_reach_the_pipeline(tmp_path: Path):
         make_cfg(tmp_path, [wav], pacing=None, pad_sec=0.5, pad_noise_amp=0.5),
         stack=stack_loud,
     )
-    # stream: 0.5 loud + 0.3 quiet + 0.8 tone + 0.5 quiet + 0.5 loud.
-    # Gate opens on the lead pad; the 0.5 s quiet tail closes it after the
-    # 0.4 s hangover (before the tail pad); the 0.5 s loud tail pad then
+    # stream: 0.5 loud + 0.3 quiet + 0.8 tone + 0.7 quiet + 0.5 loud.
+    # Gate opens on the lead pad; the 0.7 s quiet tail closes it after the
+    # 0.55 s hangover (before the tail pad); the 0.5 s loud tail pad then
     # re-opens and is flushed at end of stream → exactly 2 utterances
     # (deterministic: the gate counts frames, not wall clock).
     assert res_loud.finals == 2
@@ -282,7 +282,7 @@ def test_harness_socket_mode(tmp_path: Path):
     sock_dir = Path(tempfile.mkdtemp(prefix="atc-", dir="/tmp"))
     try:
         sock = sock_dir / "harness.sock"
-        wav = speech_wav(tmp_path / "a.wav")
+        wav = speech_wav(tmp_path / "a.wav", tail=0.7)
         stack = fake_stack(block=threading.Event())
         cfg = make_cfg(tmp_path, [wav], pacing=None, socket_path=sock)
 
@@ -322,7 +322,7 @@ def test_harness_socket_mode(tmp_path: Path):
 
 
 def test_main_strict_and_cli_errors(tmp_path: Path, monkeypatch):
-    wav = speech_wav(tmp_path / "a.wav")
+    wav = speech_wav(tmp_path / "a.wav", tail=0.7)
     calls: list[HarnessConfig] = []
 
     def fake_run(cfg: HarnessConfig, **kw) -> HarnessResult:
@@ -402,6 +402,6 @@ def test_harness_rejects_nonfinite_pacing_and_pads(tmp_path: Path):
     for bad in ("nan", "inf", "-inf"):
         with pytest.raises(HarnessError):
             parse_pacing(bad)
-    wav = speech_wav(tmp_path / "a.wav")
+    wav = speech_wav(tmp_path / "a.wav", tail=0.7)
     assert main([str(wav), "--pad-sec", "nan"]) == 2
     assert main([str(wav), "--gap-sec", "inf"]) == 2

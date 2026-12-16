@@ -148,7 +148,7 @@ def test_toggle_on_records_segment_transcript_and_events(tmp_path):
         "hotword_overlay_id", "settings_snapshot_hash", "audio_file",
     ):
         assert key in doc, key
-    assert doc["text_final"] and "maintain 270" in doc["text_final"]  # §6.5 normalized
+    assert doc["text_final"] and "maintain 270" in doc["text_final"].lower()  # §6.5 normalized
     assert doc["model_version"] == "test+model"
     assert doc["audio_file"] == wavs[0].name
     assert len(doc["settings_snapshot_hash"]) == 12

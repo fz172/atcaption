@@ -298,7 +298,7 @@ def test_update_manifest_rewrites_golden_keys_only(tmp_path: Path):
 # e2e with the fake stack
 # ---------------------------------------------------------------------------
 
-_GOLDENS = ["alpha bravo", "charlie delta", "echo foxtrot"]
+_GOLDENS = ["Alpha Bravo", "Charlie Delta", "Echo Foxtrot"]
 
 
 def _fake_cfg(tmp_path: Path, manifest: Path) -> RegressConfig:
@@ -333,7 +333,7 @@ def test_run_regress_fake_changed(tmp_path: Path):
     assert not report.passed
     by_file = {r.file: r for r in report.results}
     assert by_file["b.wav"].status == "missing"
-    assert report.unexpected_finals == ["charlie foxtrot"]
+    assert report.unexpected_finals == ["Charlie Foxtrot"]
 
 
 def test_run_regress_fake_wer_over_bound(tmp_path: Path):
@@ -361,7 +361,7 @@ def test_run_regress_update_rewrite(tmp_path: Path):
         tmp_path,
         [
             {"file": "a.wav", "transcription": "alpha bravo", "expected_text": "stale golden", "wer_vs_truth": 0.5},
-            {"file": "b.wav", "transcription": "charlie delta", "expected_text": "charlie delta", "wer_vs_truth": 0.0},
+            {"file": "b.wav", "transcription": "charlie delta", "expected_text": "Charlie Delta", "wer_vs_truth": 0.0},
         ],
     )
     report = run_regress(
@@ -371,9 +371,9 @@ def test_run_regress_update_rewrite(tmp_path: Path):
     # only a.wav actually changed (stale golden + stale wer); b.wav reproduces
     assert report.updated and report.rescored == 1
     out = json.loads(manifest.read_text(encoding="utf-8"))
-    assert out["assets"][0]["expected_text"] == "alpha bravo"  # re-baselined
+    assert out["assets"][0]["expected_text"] == "Alpha Bravo"  # re-baselined
     assert out["assets"][0]["wer_vs_truth"] == 0.0
-    assert out["assets"][1]["expected_text"] == "charlie delta"  # unchanged
+    assert out["assets"][1]["expected_text"] == "Charlie Delta"  # unchanged
 
 
 def test_run_regress_update_refused_on_wer_over(tmp_path: Path):
@@ -498,7 +498,7 @@ def test_regress_single_fixture_manifest_load_and_update(tmp_path: Path):
     assert report.unexpected_finals == []
     assert report.corpus_wer == 0.0
     updated_doc = json.loads(m.read_text(encoding="utf-8"))
-    assert updated_doc["expected_text"] == "alpha bravo"
+    assert updated_doc["expected_text"] == "Alpha Bravo"
     assert updated_doc["wer_vs_truth"] == 0.0
 
 

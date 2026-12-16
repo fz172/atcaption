@@ -29,10 +29,10 @@ FIXTURES = [
 
 
 def test_finals_match_batch_pipeline_output():
-    """Daemon path == batch path: guard(duration) → post_normalize."""
+    """Daemon path (mode='eval') == batch path: guard(duration) → post_normalize."""
     for raw in FIXTURES:
         duration = 5.8  # same duration argument the batch backend would pass
-        got = process_final(raw, duration_sec=duration)
+        got = process_final(raw, duration_sec=duration, mode="eval")
         # Batch pipeline (src/atcaption/transcribers + manifest_jobs), imported
         # directly — independent of the daemon's shared-loader wiring:
         degeneration = shared.load("degeneration")
@@ -46,9 +46,12 @@ def test_finals_match_batch_pipeline_output():
 
 def test_known_golden_outputs():
     """Pin behavior independently of the shared modules (regression fence)."""
-    p = process_final("Maintain two seven zero.")
-    assert p.text == "maintain 270."  # lowercased + digits normalized
-    assert p.truncated is False
+    p_eval = process_final("Maintain two seven zero.", mode="eval")
+    assert p_eval.text == "maintain 270."  # eval mode: lowercased + digits normalized
+    assert p_eval.truncated is False
+    p_disp = process_final("Maintain two seven zero.")
+    assert p_disp.text == "Maintain 270."  # default display mode: sentence-cased
+    assert p_disp.truncated is False
 
 
 def test_degenerate_repetition_truncated():
@@ -72,12 +75,12 @@ def test_duration_cap_applies():
     raw = " ".join(tokens)
     assert len(raw) > 200
 
-    p = process_final(raw, duration_sec=1.0)
+    p = process_final(raw, duration_sec=1.0, mode="eval")
     # cap = int(1.0*30)+100 = 130 chars
     assert len(p.text) <= 131
     assert p.truncated is True
     # …and without a duration the same text passes through untouched.
-    p2 = process_final(raw, duration_sec=None)
+    p2 = process_final(raw, duration_sec=None, mode="eval")
     assert p2.text == raw and p2.truncated is False
 
 
@@ -116,36 +119,36 @@ def test_awos_dew_point_normalization():
         "Wind calm. Visibility more than 10. Sky condition clear below 12,000 feet. "
         "Temperature 12 Celsius. 2.1 Celsius. Altimeter 3029 inches of mercury."
     )
-    out = process_final(awos).text
+    out = process_final(awos, mode="eval").text
     assert "temperature 12 celsius. dew point 1 celsius. altimeter 3029 inches of mercury." in out
-    assert process_final(out).text == out  # idempotent
+    assert process_final(out, mode="eval").text == out  # idempotent
 
-    assert process_final("Temperature twelve Celsius. Two point one Celsius.").text == (
+    assert process_final("Temperature twelve Celsius. Two point one Celsius.", mode="eval").text == (
         "temperature 12 celsius. dew point 1 celsius."
     )
-    assert process_final("Temperature 22 Celsius. 2.14 Celsius.").text == (
+    assert process_final("Temperature 22 Celsius. 2.14 Celsius.", mode="eval").text == (
         "temperature 22 celsius. dew point 14 celsius."
     )
-    assert process_final("Temperature 2 Celsius. 2. minus 3 Celsius.").text == (
+    assert process_final("Temperature 2 Celsius. 2. minus 3 Celsius.", mode="eval").text == (
         "temperature 2 celsius. dew point minus 3 celsius."
     )
-    assert process_final("Temperature 12, 2.1, altimeter 3029.").text == (
+    assert process_final("Temperature 12, 2.1, altimeter 3029.", mode="eval").text == (
         "temperature 12, dew point 1, altimeter 3029."
     )
-    assert process_final("Temperature 12 Celsius. Dew point one Celsius.").text == (
+    assert process_final("Temperature 12 Celsius. Dew point one Celsius.", mode="eval").text == (
         "temperature 12 celsius. dew point 1 celsius."
     )
-    assert process_final("Temperature twenty two Celsius. Two point fourteen Celsius.").text == (
+    assert process_final("Temperature twenty two Celsius. Two point fourteen Celsius.", mode="eval").text == (
         "temperature 22 celsius. dew point 14 celsius."
     )
-    assert process_final("Temperature 2 Celsius. 2. minus three Celsius.").text == (
+    assert process_final("Temperature 2 Celsius. 2. minus three Celsius.", mode="eval").text == (
         "temperature 2 celsius. dew point minus 3 celsius."
     )
 
 
 def test_awos_dew_point_negative_cases():
     """Standalone temperature decimals and non-AWOS decimals must not be rewritten."""
-    assert process_final("Temperature 2.1 Celsius.").text == "temperature 2.1 celsius."
-    assert process_final("Contact tower one two two point one.").text == (
+    assert process_final("Temperature 2.1 Celsius.", mode="eval").text == "temperature 2.1 celsius."
+    assert process_final("Contact tower one two two point one.", mode="eval").text == (
         "contact tower 122.1."
     )

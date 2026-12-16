@@ -73,6 +73,28 @@ class AirportRecord:
     municipality: str
     lat: float
     lon: float
+    runways: tuple[str, ...] = ()
+
+
+def _parse_runways_cell(raw: str | None) -> tuple[str, ...]:
+    if not raw:
+        return ()
+    return tuple(part.strip() for part in raw.split("|") if part.strip())
+
+
+def load_runways_index(path: Path | str) -> dict[str, tuple[str, ...]]:
+    """Load an optional ``ident,runways`` CSV index (returns {} if absent)."""
+    p = Path(path)
+    if not p.is_file():
+        return {}
+    out: dict[str, tuple[str, ...]] = {}
+    with open(p, newline="", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            ident = (row.get("ident") or "").strip().upper()
+            rws = _parse_runways_cell(row.get("runways"))
+            if ident and rws:
+                out[ident] = rws
+    return out
 
 
 def load_airport_index(path: Path | str = DEFAULT_INDEX_PATH) -> list[AirportRecord]:
@@ -99,6 +121,7 @@ def load_airport_index(path: Path | str = DEFAULT_INDEX_PATH) -> list[AirportRec
                     municipality=row.get("municipality", "").strip(),
                     lat=lat,
                     lon=lon,
+                    runways=_parse_runways_cell(row.get("runways")),
                 )
             )
     if not records:

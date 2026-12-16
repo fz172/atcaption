@@ -252,8 +252,8 @@ def test_full_stack_over_socket(tmp_path, short_socket_dir, stacks):
             elif isinstance(frame, TranscriptFinal):
                 final = frame
         assert ack.ok and ack.cmd == "set_squelch"
-        # the shared post-normalizer lowercases and digit-normalizes (§6.5)
-        assert final.text == "cessna 123ab, maintain 270."
+        # the display post-processor formats casing and normalizes digits (§6.5)
+        assert final.text == "Cessna 123AB, maintain 270."
         assert len(final.id) == 32 and all(c in "0123456789abcdef" for c in final.id)
         assert final.utc_start.endswith("Z")
         assert isinstance(final.latency_ms, int) and final.latency_ms >= 0
@@ -289,7 +289,7 @@ def test_final_passes_guard_and_normalize(tmp_path, stacks):
     tr = FakeTranscriber(text="Maintain two seven zero.")
     rt, _, events = make_runtime(tmp_path, source, tr, stacks)
     final = run_utterance(rt, source, tr, events)
-    assert final.text == "maintain 270."
+    assert final.text == "Maintain 270."
     assert len(tr.calls) == 1
     pcm_len, hotwords, boost = tr.calls[0]
     assert pcm_len > 0 and pcm_len % 2 == 0  # s16le, whole utterance
@@ -327,7 +327,7 @@ def test_message_buffer_keeps_last_n_oldest_first(tmp_path, stacks):
     rt.stop()
     state = rt.build_state()
     assert len(state.messages) == 2
-    assert all(m["text"] == "hello" for m in state.messages)
+    assert all(m["text"] == "Hello" for m in state.messages)
     ids = [m["id"] for m in state.messages]
     assert len(set(ids)) == 2  # unique uuid4 hex ids (B8)
 
@@ -589,7 +589,7 @@ def test_pause_flushes_open_utterance(tmp_path, stacks):
         assert wait_until(lambda: len(of_type(events, TranscriptFinal)) >= 1, timeout=5.0)
         finals = of_type(events, TranscriptFinal)
         assert len(finals) == 1
-        assert finals[0].text == "mid transmission"
+        assert finals[0].text == "Mid transmission"
         pcm_len, _, _ = tr.calls[0]
         # the flushed utterance carries the pre-roll + tone audio (≥ 1 s)
         assert pcm_len >= 32000
@@ -630,7 +630,7 @@ def test_server_unavailable_recovers_and_retries(tmp_path, stacks):
 
     rt, _, events = make_runtime(tmp_path, source, tr, stacks, on_server_down=on_server_down)
     final = run_utterance(rt, source, tr, events)
-    assert final.text == "maintain 270."  # guard+normalize ran on the retry too
+    assert final.text == "Maintain 270."  # guard+normalize ran on the retry too
     assert len(hook_calls) == 1
     assert len(tr.calls) == 2  # failed attempt + retry
     diags = [e.msg for e in of_type(events, Diagnostics)]
@@ -787,3 +787,70 @@ def test_gate_open_emits_empty_partial_with_same_id_as_final(tmp_path, stacks):
     finally:
         gate.set()
         rt.stop()
+
+
+def test_runtime_passes_location_context_to_postprocessor(tmp_path):
+    from atcaption_daemon.hotwords.stack import HotwordStackManager, Location
+    from atcaption_daemon.hotwords.overlay import find_airports_module
+
+    index = tmp_path / "airport_coords.csv"
+    index.write_text(
+        "ident,name,spoken_name,type,municipality,lat,lon\n"
+        "KE16,San Martin Airport,San Martin,small_airport,San Martin,37.0816,-121.5970\n"
+    )
+    runways = tmp_path / "airport_runways.csv"
+    runways.write_text("ident,runways\nKE16,14|32\n")
+    atc = tmp_path / "atc.txt"
+    atc.write_text("roger\n")
+    airlines = tmp_path / "airlines.txt"
+    airlines.write_text("Cessna 172\n")
+
+    mgr = HotwordStackManager(
+        atc_file=atc,
+        airlines_file=airlines,
+        index_file=index,
+        runways_file=runways,
+        airports_mod=find_airports_module(),
+    )
+
+    source = ScriptedSource(ONE_UTTERANCE)
+    tr = FakeTranscriber(
+        text="San martine traffic, experimental 532 sierra lima runway 414, altimeter 3029."
+    )
+    rt, _, events = make_runtime(tmp_path, source, tr, mgr)
+    ack = rt.handle_command(None, SetLocation(ident="KE16"))
+    assert isinstance(ack, Ack) and ack.ok
+    final = run_utterance(rt, source, tr, events)
+    assert final.text == (
+        "San Martin traffic, experimental 532 Sierra Lima Runway 14, altimeter 30.29."
+    )
+
+
+def test_real_daemon_stack_uses_populated_airport_runways(tmp_path):
+    """Default HotwordStackManager() loads config/airport_runways.csv end to end."""
+    mgr = HotwordStackManager()
+
+    # E16 / San Martin (runways 14/32)
+    s1 = ScriptedSource(ONE_UTTERANCE)
+    t1 = FakeTranscriber(
+        text="San Martin traffic experimental 532 sierra lima going to the runway 414."
+    )
+    rt1, _, ev1 = make_runtime(tmp_path / "e16", s1, t1, mgr)
+    ack1 = rt1.handle_command(None, SetLocation(ident="E16"))
+    assert isinstance(ack1, Ack) and ack1.ok
+    cur1 = mgr.current()
+    assert cur1.active_airport == "San Martin"
+    assert "14" in cur1.active_runways and "32" in cur1.active_runways
+    f1 = run_utterance(rt1, s1, t1, ev1)
+    assert f1.text == "San Martin traffic experimental 532 Sierra Lima going to the Runway 14."
+
+    # KPAO / Palo Alto (runways 13/31)
+    s2 = ScriptedSource(ONE_UTTERANCE)
+    t2 = FakeTranscriber(text="Right base 10331.")
+    rt2, _, ev2 = make_runtime(tmp_path / "kpao", s2, t2, mgr)
+    ack2 = rt2.handle_command(None, SetLocation(ident="KPAO"))
+    assert isinstance(ack2, Ack) and ack2.ok
+    cur2 = mgr.current()
+    assert "13" in cur2.active_runways and "31" in cur2.active_runways
+    f2 = run_utterance(rt2, s2, t2, ev2)
+    assert f2.text == "Right base 31."

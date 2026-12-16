@@ -119,3 +119,26 @@ def test_wer_load_sibling_reuses_shared_normalize(monkeypatch):
     isolated = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(isolated)
     assert isolated.normalize_atc is norm.normalize_atc
+
+
+def test_postprocess_module_isolated_b10_load(monkeypatch):
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    pp = shared.postprocess_module()
+    init_path = Path(pp.__file__)
+    assert init_path.name == "__init__.py"
+    # Verify isolated package load (simulating Pi B10 without installed atcaption)
+    pkg_name = "_test_isolated_postprocess"
+    spec = importlib.util.spec_from_file_location(
+        pkg_name,
+        init_path,
+        submodule_search_locations=[str(init_path.parent)],
+    )
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, pkg_name, mod)
+    spec.loader.exec_module(mod)
+    assert "awos_dewpoint" in mod.list_plugins()
+    assert mod.run_postprocess("altimeter 3029", mode="display") == "Altimeter 30.29"

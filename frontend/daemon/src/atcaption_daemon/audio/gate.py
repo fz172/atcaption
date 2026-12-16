@@ -97,7 +97,7 @@ class EnergyGate:
         *,
         threshold: float = 0.0063,
         min_speech_ms: int = 400,
-        hangover_ms: int = 400,
+        hangover_ms: int = 550,
         pre_roll_ms: int = 150,
         frame_ms: int = 30,
         max_utterance_sec: float | None = 35.0,

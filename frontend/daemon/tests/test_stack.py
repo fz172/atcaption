@@ -226,3 +226,25 @@ def test_concurrent_update_and_current_stay_consistent(env):
 def test_missing_index_raises_helpful_error(tmp_path):
     with pytest.raises(FileNotFoundError, match="build_airport_index"):
         HotwordStackManager(index_file=tmp_path / "nope.csv")
+
+
+def test_stack_carries_active_airport_and_runways_context(tmp_path):
+    index = tmp_path / "airport_coords.csv"
+    index.write_text(INDEX_CSV)
+    runways = tmp_path / "airport_runways.csv"
+    runways.write_text("ident,runways\nKAAA,14|32\n")
+    atc = tmp_path / "atc.txt"
+    atc.write_text("roger\n")
+    airlines = tmp_path / "airlines.txt"
+    airlines.write_text("Cessna 172\n")
+
+    mgr = HotwordStackManager(
+        atc_file=atc,
+        airlines_file=airlines,
+        index_file=index,
+        runways_file=runways,
+    )
+    s = mgr.update(location=Location(lat=37.0, lon=-122.0, ident="KAAA"), radius_nm=30)
+    assert s.active_airport == "Test Alpha"
+    assert "Test Alpha" in s.overlay_airports
+    assert s.active_runways == ("14", "32")

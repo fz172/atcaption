@@ -57,6 +57,7 @@ DEFAULT_BOOST = 2.0
 ATC_HOTWORDS_FILE = overlay_mod.ATC_HOTWORDS_FILE
 AIRLINES_HOTWORDS_FILE = overlay_mod.AIRLINES_HOTWORDS_FILE
 AIRPORT_INDEX_FILE = overlay_mod.AIRPORT_INDEX_FILE
+AIRPORT_RUNWAYS_FILE = overlay_mod.CONFIG_DIR / "airport_runways.csv"
 
 _LOG = logging.getLogger("atcaption_daemon.hotwords.stack")
 
@@ -107,6 +108,9 @@ class HotwordStack:
     radius_nm: float = DEFAULT_RADIUS_NM
     overlay_id: str | None = None
     layer_counts: dict[str, int] = field(default_factory=dict)
+    active_airport: str | None = None
+    overlay_airports: tuple[str, ...] = ()
+    active_runways: tuple[str, ...] = ()
 
     def __bool__(self) -> bool:
         return bool(self.hotwords)
@@ -176,6 +180,7 @@ class HotwordStackManager:
         atc_file: Path = ATC_HOTWORDS_FILE,
         airlines_file: Path = AIRLINES_HOTWORDS_FILE,
         index_file: Path = AIRPORT_INDEX_FILE,
+        runways_file: Path | None = AIRPORT_RUNWAYS_FILE,
         boost: float = DEFAULT_BOOST,
         top_k: int = overlay_mod.DEFAULT_TOP_K,
         src_dir: str | None = None,
@@ -188,6 +193,7 @@ class HotwordStackManager:
         self._records: list = []
         self._overlay_records: list = []
         self._by_ident: dict[str, object] = {}
+        self._runways_by_ident: dict[str, tuple[str, ...]] = {}
         if load_index:
             if not index_file.is_file():
                 raise FileNotFoundError(
@@ -201,6 +207,12 @@ class HotwordStackManager:
                 key = rec.ident.strip().upper()
                 if key and key not in self._by_ident:
                     self._by_ident[key] = rec
+                rec_rws = getattr(rec, "runways", ())
+                if key and rec_rws:
+                    self._runways_by_ident[key] = tuple(rec_rws)
+            if runways_file is not None and hasattr(self._mod, "load_runways_index"):
+                for k, v in self._mod.load_runways_index(runways_file).items():
+                    self._runways_by_ident.setdefault(k, v)
         self._boost = float(boost)
         self._top_k = int(top_k)
 
@@ -275,19 +287,44 @@ class HotwordStackManager:
 
         # Layer 3: airport overlay (only when a location is active).
         overlay_id: str | None = None
-        if location is not None and self._overlay_records:
-            ov = overlay_mod.generate_overlay(
-                self._mod,
-                self._overlay_records,
-                lat=location.lat,
-                lon=location.lon,
-                radius_nm=radius_nm,
-                top_k=self._top_k,
-                types=None,
-            )
-            phrases.extend(ov.phrases)
-            overlay_id = ov.overlay_id
-            layers["overlay"] = len(ov.phrases)
+        overlay_airports: tuple[str, ...] = ()
+        active_airport: str | None = None
+        active_runways: tuple[str, ...] = ()
+        if location is not None:
+            if self._overlay_records:
+                ov = overlay_mod.generate_overlay(
+                    self._mod,
+                    self._overlay_records,
+                    lat=location.lat,
+                    lon=location.lon,
+                    radius_nm=radius_nm,
+                    top_k=self._top_k,
+                    types=None,
+                )
+                phrases.extend(ov.phrases)
+                overlay_id = ov.overlay_id
+                overlay_airports = ov.phrases
+                layers["overlay"] = len(ov.phrases)
+            active_rec = self.find_airport(location.ident) if location.ident else None
+            if active_rec is not None:
+                active_airport = self._mod.hotword_phrase(active_rec.spoken_name)
+                active_runways = self._lookup_runways(active_rec.ident)
+            else:
+                if overlay_airports:
+                    active_airport = overlay_airports[0]
+                if location.ident:
+                    active_runways = self._lookup_runways(location.ident)
+                elif self._overlay_records:
+                    nearest = self._mod.find_airports_near(
+                        self._overlay_records,
+                        location.lat,
+                        location.lon,
+                        radius_nm * overlay_mod.KM_PER_NM,
+                        1,
+                        types=None,
+                    )
+                    if nearest:
+                        active_runways = self._lookup_runways(nearest[0][0].ident)
 
         # Layer 4: ownship callsign (B2 — always present when set).
         if callsign:
@@ -305,4 +342,14 @@ class HotwordStackManager:
             radius_nm=float(radius_nm),
             overlay_id=overlay_id,
             layer_counts=layers,
+            active_airport=active_airport,
+            overlay_airports=overlay_airports,
+            active_runways=active_runways,
         )
+
+    def _lookup_runways(self, ident: str) -> tuple[str, ...]:
+        for cand in overlay_mod.ident_candidates(ident):
+            rws = self._runways_by_ident.get(cand)
+            if rws:
+                return rws
+        return ()

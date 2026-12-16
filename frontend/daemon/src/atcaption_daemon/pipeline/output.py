@@ -2,10 +2,10 @@
 
 The §6.5 chain after greedy decode:
 
-    degeneration guard → post-normalize → (regex highlighter → UI)
+    degeneration guard → plugin post-processing → (regex highlighter → UI)
 
 The highlighter is UI-side (Flutter, P3) — the daemon's job ends at producing
-clean, normalized final text plus the truncation flag for diagnostics.
+clean, post-processed final text plus the truncation flag for diagnostics.
 
 **B4 semantics (decided, §14):**
 
@@ -13,18 +13,18 @@ clean, normalized final text plus the truncation flag for diagnostics.
   No post-normalize — mid-stream digit normalization would flicker as tokens
   arrive ("two seven" → "27" → more words).
 * **Finals**: guard (with the duration-scaled length cap, same argument the
-  batch backend passes) **then** post-normalize. Order matters: the guard
-  truncates degenerate repetitions before normalization rewrites digits.
+  batch backend passes) **then** post-processing via the shared
+  ``atcaption.postprocess`` plugin pipeline.
 
 Both stages come from the shared ``atcaption`` package via
 :mod:`atcaption_daemon.shared` (B10 runtime loading — never a Pi venv
-install of the heavy distribution), so daemon output is bit-identical to the
-batch/training pipeline's (§6.5 done-when).
+install of the heavy distribution).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from atcaption_daemon import shared
 
@@ -55,8 +55,17 @@ def process_final(
     *,
     duration_sec: float | None = None,
     src_dir: str | None = None,
+    context: Any | None = None,
+    mode: str = "display",
+    pipeline: Any | None = None,
 ) -> ProcessedTranscript:
-    """Full finals path: guard (duration-capped) → post-normalize (§6.5, B4)."""
+    """Full finals path: guard (duration-capped) → plugin post-process (§6.5, B4)."""
     guarded, truncated = shared.guard_transcript(raw, src_dir, duration_sec=duration_sec)
-    normalized = shared.post_normalize(guarded, src_dir)
-    return ProcessedTranscript(raw=raw, text=normalized, truncated=truncated)
+    processed = shared.postprocess_text(
+        guarded,
+        context=context,
+        mode=mode,
+        pipeline=pipeline,
+        src_dir=src_dir,
+    )
+    return ProcessedTranscript(raw=raw, text=processed, truncated=truncated)

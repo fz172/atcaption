@@ -35,12 +35,14 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 # Modules the daemon is allowed to load, mapped to their file path relative
 # to the shared package's ``src/`` directory. Deliberately narrow: adding a
 # module here is a conscious decision, not a side effect of an import.
 _SHARED_MODULES: dict[str, str] = {
     "normalize": "atcaption/normalize.py",
+    "postprocess": "atcaption/postprocess/__init__.py",
     "degeneration": "atcaption/transcribers/degeneration.py",
     "airports": "atcaption/airports.py",
     "wer": "atcaption/wer.py",
@@ -87,7 +89,16 @@ def _load_module(short_name: str, src_dir: str | None) -> ModuleType:
     path = Path(src_dir) / rel
     if not path.is_file():
         raise SharedModuleError(f"shared module file not found: {path}")
-    spec = importlib.util.spec_from_file_location(f"atcaption_shared_{short_name}", path)
+    mod_name = f"atcaption_shared_{short_name}"
+    existing = sys.modules.get(mod_name)
+    if existing is not None:
+        return existing
+    search_locs = [str(path.parent)] if rel.endswith("/__init__.py") else None
+    spec = importlib.util.spec_from_file_location(
+        mod_name,
+        path,
+        submodule_search_locations=search_locs,
+    )
     if spec is None or spec.loader is None:
         raise SharedModuleError(f"cannot build import spec for {path}")
     module = importlib.util.module_from_spec(spec)
@@ -110,8 +121,30 @@ def load(short_name: str, src_dir: str | None = None) -> ModuleType:
 
 
 def post_normalize(text: str, src_dir: str | None = None) -> str:
-    """``post_normalize_transcript`` from the shared package."""
+    """``post_normalize_transcript`` from the shared package (eval mode)."""
     return load("normalize", src_dir).post_normalize_transcript(text)
+
+
+def postprocess_module(src_dir: str | None = None) -> ModuleType:
+    """The shared ``atcaption.postprocess`` plugin package."""
+    return load("postprocess", src_dir)
+
+
+def postprocess_text(
+    text: str,
+    *,
+    context: Any | None = None,
+    mode: str = "display",
+    pipeline: Any | None = None,
+    src_dir: str | None = None,
+) -> str:
+    """Run the shared plugin post-processing pipeline on ``text``."""
+    return load("postprocess", src_dir).run_postprocess(
+        text,
+        context=context,
+        mode=mode,
+        pipeline=pipeline,
+    )
 
 
 def guard_transcript(

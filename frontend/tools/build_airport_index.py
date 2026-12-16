@@ -29,21 +29,31 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from atcaption.airports import derive_spoken_name
 
 OURAIRPORTS_URL = "https://davidmegginson.github.io/ourairports-data/airports.csv"
+OURAIRPORTS_RUNWAYS_URL = "https://davidmegginson.github.io/ourairports-data/runways.csv"
 DEFAULT_OUT = Path("config/airport_coords.csv")
+DEFAULT_RUNWAYS_OUT = Path("config/airport_runways.csv")
 FIELDS = ["ident", "name", "spoken_name", "type", "municipality", "lat", "lon"]
+
+
+def _download_file(url: str, dst: Path, min_bytes: int = 100_000) -> Path:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists() and dst.stat().st_size > min_bytes:
+        print(f"Using cached source: {dst}")
+        return dst
+    print(f"Downloading {url} ...")
+    urllib.request.urlretrieve(url, dst)
+    print(f"Saved {dst} ({dst.stat().st_size / 1e6:.1f} MB)")
+    return dst
 
 
 def download_source(cache: Path) -> Path:
     """Download (or reuse cached) OurAirports airports.csv."""
-    cache.mkdir(parents=True, exist_ok=True)
-    dst = cache / "ourairports_airports.csv"
-    if dst.exists() and dst.stat().st_size > 1_000_000:
-        print(f"Using cached source: {dst}")
-        return dst
-    print(f"Downloading {OURAIRPORTS_URL} ...")
-    urllib.request.urlretrieve(OURAIRPORTS_URL, dst)
-    print(f"Saved {dst} ({dst.stat().st_size / 1e6:.1f} MB)")
-    return dst
+    return _download_file(OURAIRPORTS_URL, cache / "ourairports_airports.csv", min_bytes=1_000_000)
+
+
+def download_runways_source(cache: Path) -> Path:
+    """Download (or reuse cached) OurAirports runways.csv."""
+    return _download_file(OURAIRPORTS_RUNWAYS_URL, cache / "ourairports_runways.csv", min_bytes=500_000)
 
 
 def main() -> None:
@@ -55,6 +65,9 @@ def main() -> None:
                         help="Optional user-maintained CSV appended after the OurAirports rows "
                              "(columns: ident,name,[spoken_name],type,municipality,lat,lon)")
     parser.add_argument("--country", type=str, default="US", help="ISO country code filter (default US)")
+    parser.add_argument("--with-runways", action="store_true",
+                        help="Also download OurAirports runways.csv and write ident->runways index")
+    parser.add_argument("--runways-out", type=Path, default=DEFAULT_RUNWAYS_OUT)
     args = parser.parse_args()
 
     src = download_source(args.cache_dir)
@@ -113,6 +126,26 @@ def main() -> None:
         writer.writeheader()
         writer.writerows(rows)
     print(f"Wrote {args.out} ({len(rows)} rows, {args.out.stat().st_size / 1e6:.2f} MB)")
+    if args.with_runways:
+        rw_src = download_runways_source(args.cache_dir)
+        by_ident: dict[str, list[str]] = {}
+        with open(rw_src, newline="", encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                ident = (r.get("airport_ident") or "").strip().upper()
+                if ident not in seen or (r.get("closed") or "").strip() == "1":
+                    continue
+                bucket = by_ident.setdefault(ident, [])
+                for col in ("le_ident", "he_ident"):
+                    end = (r.get(col) or "").strip().upper()
+                    if end and end not in bucket:
+                        bucket.append(end)
+        args.runways_out.parent.mkdir(parents=True, exist_ok=True)
+        with open(args.runways_out, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=["ident", "runways"])
+            writer.writeheader()
+            for ident in sorted(by_ident):
+                writer.writerow({"ident": ident, "runways": "|".join(by_ident[ident])})
+        print(f"Wrote {args.runways_out} ({len(by_ident)} airports with runways)")
     print("Source: OurAirports (public domain) — credit appreciated, not required.")
 
 
