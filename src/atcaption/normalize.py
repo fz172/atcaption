@@ -70,6 +70,22 @@ _HYPHENATED_TENS_UNITS_RE = re.compile(
     r"\b(" + "|".join(_TENS_WORDS) + r")-(" + "|".join(_NONZERO_DIGIT_WORDS) + r")\b"
 )
 
+# AWOS/ATIS: "dew point <N>" is often misheard as "2.<N>" or "two point <N>"
+# immediately after a "temperature <T> [celsius|degrees]" clause.
+_AWOS_DEW_POINT_RE = re.compile(
+    r"(\btemperature\b\s+(?:minus\s+|-)?[a-z0-9-]+(?:\s+[a-z0-9-]+){0,3}"
+    r"(?:\s+(?:celsius|degrees))?(?:[.,]\s*|\s+))"
+    r"(?:2\.\s*|two\s+point\s+)"
+    r"((?:minus\s+|-)?[a-z0-9-]+(?:\s+[a-z0-9-]+)?)"
+    r"(?=\s+(?:celsius|degrees)\b|[.,]?\s+altimeter\b)"
+)
+# Spoken numbers directly after "dew point" are skipped by _NUMBER_RUN_RE
+# because "point" is in _NUMBER_WORDS ("point one" has an empty left side).
+_NON_POINT_NW_ALT = "|".join(w for w in _NUMBER_WORDS if w != "point")
+_DEW_POINT_SPOKEN_NUM_RE = re.compile(
+    rf"(\bdew point\s+(?:minus\s+)?)({_NON_POINT_NW_ALT}(?:\s+(?:{_NON_POINT_NW_ALT}))*)\b"
+)
+
 
 def _parse_number_run(tokens: list[str]) -> list[str]:
     """Parse one maximal run of number words into output tokens.
@@ -166,6 +182,11 @@ def normalize_atc(text: str) -> str:
         return " ".join(_parse_number_run(match.group(0).split()))
 
     s = _NUMBER_RUN_RE.sub(_replace_run, s)
+    s = _AWOS_DEW_POINT_RE.sub(r"\1dew point \2", s)
+    s = _DEW_POINT_SPOKEN_NUM_RE.sub(
+        lambda m: m.group(1) + " ".join(_parse_number_run(m.group(2).split())),
+        s,
+    )
     return _WHITESPACE_RE.sub(" ", s).strip()
 
 

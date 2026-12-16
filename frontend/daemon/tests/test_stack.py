@@ -129,13 +129,25 @@ def test_spoken_name_derived_and_title_cased(env):
     assert "Test Gamma Field" in s.hotwords
 
 
-def test_dedup_callsign_collides_with_static_phrase(env):
-    make, _ = env
-    mgr = make()
+def test_dedup_exact_and_preserves_distinct_casing(env, tmp_path):
+    _, mod = env
+    atc = tmp_path / "atc_case.txt"
+    atc.write_text("roger\nROGER\ndew point\nDew point\n")
+    airlines = tmp_path / "airlines_case.txt"
+    airlines.write_text("Cessna 172\n")
+    index = tmp_path / "airport_coords.csv"
+    mgr = HotwordStackManager(
+        atc_file=atc,
+        airlines_file=airlines,
+        index_file=index,
+        airports_mod=mod,
+    )
     s = mgr.update(location=Location(lat=37.0, lon=-122.0), radius_nm=30, callsign="ROGER")
-    # callsign "ROGER" case-fold-collides with layer-1 "roger" → stays once,
-    # at its first position; the callsign layer still records its presence.
-    assert s.hotwords.count("roger") + s.hotwords.count("ROGER") == 1
+    # Exact match "ROGER" from callsign deduplicates against layer-1 "ROGER";
+    # distinct casing variants ("roger" vs "ROGER", "dew point" vs "Dew point") stay.
+    assert s.hotwords.count("ROGER") == 1
+    assert s.hotwords.count("roger") == 1
+    assert "dew point" in s.hotwords and "Dew point" in s.hotwords
     assert s.layer_counts["callsign"] == 1
 
 
@@ -194,8 +206,8 @@ def test_concurrent_update_and_current_stay_consistent(env):
             for _ in range(200):
                 s = mgr.current()
                 assert s.version >= 1
-                # invariant: no case-insensitive duplicates in any snapshot
-                assert len(s.hotwords) == len({h.casefold() for h in s.hotwords})
+                # invariant: no exact duplicates in any snapshot
+                assert len(s.hotwords) == len(set(s.hotwords))
                 seen_versions.append(s.version)
         except BaseException as exc:  # noqa: BLE001
             errors.append(exc)

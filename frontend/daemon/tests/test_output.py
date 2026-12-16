@@ -107,3 +107,45 @@ def test_partial_and_final_agree_on_clean_text():
     # clean input: partial == guarded raw; final normalizes digits
     assert process_partial(raw) == raw
     assert process_final(raw).text != raw  # normalization visibly applied
+
+
+def test_awos_dew_point_normalization():
+    """AWOS/ATIS '2.<N>' or 'two point <N>' after temperature rewrites to 'dew point <N>'."""
+    awos = (
+        "San Martin Airport. Automated weather observation 1850 Zulu weather. "
+        "Wind calm. Visibility more than 10. Sky condition clear below 12,000 feet. "
+        "Temperature 12 Celsius. 2.1 Celsius. Altimeter 3029 inches of mercury."
+    )
+    out = process_final(awos).text
+    assert "temperature 12 celsius. dew point 1 celsius. altimeter 3029 inches of mercury." in out
+    assert process_final(out).text == out  # idempotent
+
+    assert process_final("Temperature twelve Celsius. Two point one Celsius.").text == (
+        "temperature 12 celsius. dew point 1 celsius."
+    )
+    assert process_final("Temperature 22 Celsius. 2.14 Celsius.").text == (
+        "temperature 22 celsius. dew point 14 celsius."
+    )
+    assert process_final("Temperature 2 Celsius. 2. minus 3 Celsius.").text == (
+        "temperature 2 celsius. dew point minus 3 celsius."
+    )
+    assert process_final("Temperature 12, 2.1, altimeter 3029.").text == (
+        "temperature 12, dew point 1, altimeter 3029."
+    )
+    assert process_final("Temperature 12 Celsius. Dew point one Celsius.").text == (
+        "temperature 12 celsius. dew point 1 celsius."
+    )
+    assert process_final("Temperature twenty two Celsius. Two point fourteen Celsius.").text == (
+        "temperature 22 celsius. dew point 14 celsius."
+    )
+    assert process_final("Temperature 2 Celsius. 2. minus three Celsius.").text == (
+        "temperature 2 celsius. dew point minus 3 celsius."
+    )
+
+
+def test_awos_dew_point_negative_cases():
+    """Standalone temperature decimals and non-AWOS decimals must not be rewritten."""
+    assert process_final("Temperature 2.1 Celsius.").text == "temperature 2.1 celsius."
+    assert process_final("Contact tower one two two point one.").text == (
+        "contact tower 122.1."
+    )

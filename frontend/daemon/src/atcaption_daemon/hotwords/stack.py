@@ -146,13 +146,17 @@ sanitize_callsign = _sanitize_callsign
 
 
 def _dedup(phrases: list[str]) -> list[str]:
-    """Case-insensitive dedup, first occurrence wins, order preserved."""
+    """Case-sensitive dedup, first occurrence wins, order preserved.
+
+    CrispASR's hotword trie tokenizes phrases case-sensitively, so casing
+    variants (e.g. "dew point" and "Dew point") tokenize distinctly and must
+    both be kept.
+    """
     seen: set[str] = set()
     out: list[str] = []
     for p in phrases:
-        key = p.casefold()
-        if key not in seen:
-            seen.add(key)
+        if p not in seen:
+            seen.add(p)
             out.append(p)
     return out
 
