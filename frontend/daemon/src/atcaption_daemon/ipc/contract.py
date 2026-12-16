@@ -210,6 +210,9 @@ class Status(Event):
     TYPE: ClassVar[str] = "status"
     state: str = ""
     detail: str = ""
+    queue_depth: int | None = None
+    queue_capacity: int | None = None
+    queue_dropped: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,6 +237,9 @@ class State(Event):
     version: str = ""
     settings: dict[str, Any] = field(default_factory=dict)
     messages: list[dict[str, Any]] = field(default_factory=list)
+    queue_depth: int | None = None
+    queue_capacity: int | None = None
+    queue_dropped: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -363,7 +369,14 @@ def _decode_event(t: str, d: dict[str, Any]) -> Event:
         state = _str(d, "state")
         if state not in RX_STATES:
             raise ContractError(f"status.state '{state}' not in {RX_STATES}")
-        return Status(state=state, detail=_str(d, "detail"))
+        qd, qc, qdr = _decode_queue_fields(d, "status")
+        return Status(
+            state=state,
+            detail=_str(d, "detail"),
+            queue_depth=qd,
+            queue_capacity=qc,
+            queue_dropped=qdr,
+        )
     if t == "diagnostics":
         level = _str(d, "level")
         if level not in DIAG_LEVELS:
@@ -373,11 +386,15 @@ def _decode_event(t: str, d: dict[str, Any]) -> Event:
         rx = _str(d, "rx")
         if rx not in RX_STATES:
             raise ContractError(f"state.rx '{rx}' not in {RX_STATES}")
+        qd, qc, qdr = _decode_queue_fields(d, "state")
         return State(
             rx=rx,
             version=_str(d, "version"),
             settings=_dict(d, "settings"),
             messages=_list_of_dicts(d, "messages"),
+            queue_depth=qd,
+            queue_capacity=qc,
+            queue_dropped=qdr,
         )
     if t == "ack":
         cmd = _str(d, "cmd", nonempty=True)
@@ -388,6 +405,21 @@ def _decode_event(t: str, d: dict[str, Any]) -> Event:
             raise ContractError("ack.error must be a string or null")
         return Ack(cmd=cmd, ok=_bool(d, "ok"), error=err)
     raise ContractError(f"unknown event type '{t}'")  # unreachable
+
+
+def _decode_queue_fields(
+    d: dict[str, Any], frame_type: str
+) -> tuple[int | None, int | None, int | None]:
+    qd = _int_or_null(d, "queue_depth")
+    qc = _int_or_null(d, "queue_capacity")
+    qdr = _int_or_null(d, "queue_dropped")
+    if qd is not None and qd < 0:
+        raise ContractError(f"{frame_type}.queue_depth must be >= 0, got {qd}")
+    if qc is not None and qc <= 0:
+        raise ContractError(f"{frame_type}.queue_capacity must be > 0, got {qc}")
+    if qdr is not None and qdr < 0:
+        raise ContractError(f"{frame_type}.queue_dropped must be >= 0, got {qdr}")
+    return qd, qc, qdr
 
 
 def _decode_command(t: str, d: dict[str, Any]) -> Command:

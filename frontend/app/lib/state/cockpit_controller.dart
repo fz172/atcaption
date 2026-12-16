@@ -155,6 +155,8 @@ class TranscriptItem {
     required this.text,
     this.isOwnship = false,
     this.isStreaming = false,
+    this.isWarning = false,
+    this.droppedCount = 0,
     this.latencyMs,
   });
 
@@ -164,6 +166,8 @@ class TranscriptItem {
   final String text;
   final bool isOwnship;
   final bool isStreaming;
+  final bool isWarning;
+  final int droppedCount;
   final int? latencyMs;
 
   TranscriptItem copyWith({
@@ -172,6 +176,8 @@ class TranscriptItem {
     String? text,
     bool? isOwnship,
     bool? isStreaming,
+    bool? isWarning,
+    int? droppedCount,
     int? latencyMs,
   }) {
     return TranscriptItem(
@@ -181,6 +187,8 @@ class TranscriptItem {
       text: text ?? this.text,
       isOwnship: isOwnship ?? this.isOwnship,
       isStreaming: isStreaming ?? this.isStreaming,
+      isWarning: isWarning ?? this.isWarning,
+      droppedCount: droppedCount ?? this.droppedCount,
       latencyMs: latencyMs ?? this.latencyMs,
     );
   }
@@ -232,6 +240,11 @@ class CockpitController extends ChangeNotifier {
   String _rxDetail = '';
   String _daemonVersion = '';
   AppSettings _settings = const AppSettings();
+  int _queueDepth = 0;
+  int _queueCapacity = 8;
+  int _queueDropped = 0;
+  bool _hasQueueTelemetry = false;
+  int _warningSeq = 0;
   final List<TranscriptItem> _messages = <TranscriptItem>[];
   final List<DiagnosticEntry> _diagnostics = <DiagnosticEntry>[];
   final Map<String, Queue<Completer<CommandResult>>> _pendingAcks =
@@ -247,6 +260,13 @@ class CockpitController extends ChangeNotifier {
   bool get hasRxError => _rxState == 'error';
   String get daemonVersion => _daemonVersion;
   AppSettings get settings => _settings;
+  int get queueDepth => _queueDepth;
+  int get queueCapacity => _queueCapacity;
+  int get queueRemaining => (_queueCapacity - _queueDepth).clamp(0, _queueCapacity);
+  double get queueRemainingFraction =>
+      _queueCapacity > 0 ? queueRemaining / _queueCapacity : 1.0;
+  int get queueDropped => _queueDropped;
+  bool get isBufferFull => _queueCapacity > 0 && _queueDepth >= _queueCapacity;
   List<TranscriptItem> get messages => List<TranscriptItem>.unmodifiable(_messages);
   List<DiagnosticEntry> get diagnostics => List<DiagnosticEntry>.unmodifiable(_diagnostics);
 
@@ -402,6 +422,11 @@ class CockpitController extends ChangeNotifier {
       case Status():
         _rxState = event.state;
         _rxDetail = event.detail;
+        _applyQueueTelemetry(
+          depth: event.queueDepth,
+          capacity: event.queueCapacity,
+          dropped: event.queueDropped,
+        );
         if (event.state == 'transcribing') {
           _insertFallbackLoadingIfNeeded();
         } else if (event.state == 'listening' || event.state == 'error') {
@@ -409,6 +434,11 @@ class CockpitController extends ChangeNotifier {
         }
       case Diagnostics():
         _appendDiagnostic(event.level, event.msg);
+        if (!_hasQueueTelemetry &&
+            event.level == 'warn' &&
+            event.msg.contains('dropped the oldest')) {
+          _recordDropWarning(1);
+        }
       case Ack():
         _resolveAck(event);
     }
@@ -458,6 +488,72 @@ class CockpitController extends ChangeNotifier {
     if (snap.rx == 'transcribing') {
       _insertFallbackLoadingIfNeeded();
     }
+    _applyQueueTelemetry(
+      depth: snap.queueDepth,
+      capacity: snap.queueCapacity,
+      dropped: snap.queueDropped,
+    );
+  }
+
+  void _applyQueueTelemetry({int? depth, int? capacity, int? dropped}) {
+    if (capacity != null && capacity > 0) {
+      _queueCapacity = capacity;
+    }
+    if (depth != null && depth >= 0) {
+      _queueDepth = depth.clamp(0, _queueCapacity);
+    }
+    if (dropped != null && dropped >= 0) {
+      _hasQueueTelemetry = true;
+      if (dropped > _queueDropped) {
+        _recordDropWarning(dropped - _queueDropped);
+      } else if (dropped < _queueDropped && dropped > 0) {
+        // Daemon restarted with a fresh counter.
+        _recordDropWarning(dropped);
+      }
+      _queueDropped = dropped;
+    }
+  }
+
+  void _recordDropWarning(int delta) {
+    if (delta <= 0) return;
+    final utc = _nowUtcIsoZ();
+    final utcTime = formatUtcTime(utc);
+    var insertIdx = _messages.length;
+    if (insertIdx > 0 &&
+        _messages[insertIdx - 1].isStreaming &&
+        _messages[insertIdx - 1].text.trim().isEmpty) {
+      insertIdx--;
+    }
+    if (insertIdx > 0 && _messages[insertIdx - 1].isWarning) {
+      final prev = _messages[insertIdx - 1];
+      final total = prev.droppedCount + delta;
+      _messages[insertIdx - 1] = prev.copyWith(
+        utcStart: utc,
+        utcTime: utcTime,
+        droppedCount: total,
+        text: _formatDropWarningText(total),
+      );
+      return;
+    }
+    _messages.insert(
+      insertIdx,
+      TranscriptItem(
+        id: '__drop_warn_${++_warningSeq}__',
+        utcStart: utc,
+        utcTime: utcTime,
+        text: _formatDropWarningText(delta),
+        isWarning: true,
+        droppedCount: delta,
+      ),
+    );
+    if (_messages.length > maxMessages) {
+      _messages.removeRange(0, _messages.length - maxMessages);
+    }
+  }
+
+  static String _formatDropWarningText(int droppedCount) {
+    final noun = droppedCount == 1 ? 'utterance' : 'utterances';
+    return 'Processing blocked — daemon buffer full, $droppedCount $noun dropped.';
   }
 
   static String _nowUtcIsoZ() {

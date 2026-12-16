@@ -62,7 +62,13 @@ void main() {
       TranscriptPartial(id: 'a1', utcStart: '2026-12-11T12:34:52Z', text: 'hello', isOwnship: true),
       TranscriptFinal(id: 'a1', utcStart: '2026-12-11T12:34:52Z', text: 'hello.', latencyMs: 1234),
       TranscriptFinal(id: 'a2', utcStart: '2026-12-11T12:34:52Z', text: 'x'),
-      Status(state: 'transcribing', detail: 'clip 3/5'),
+      Status(
+        state: 'transcribing',
+        detail: 'clip 3/5',
+        queueDepth: 2,
+        queueCapacity: 8,
+        queueDropped: 1,
+      ),
       Diagnostics(level: 'error', msg: 'alsa open failed'),
       StateSnapshot(
         rx: 'paused',
@@ -71,6 +77,9 @@ void main() {
         messages: [
           {'id': 'a1', 'text': 'hello.'}
         ],
+        queueDepth: 1,
+        queueCapacity: 8,
+        queueDropped: 3,
       ),
       Ack(cmd: 'pause'),
       Ack(cmd: 'set_location', ok: false, error: 'bad ident'),
@@ -257,6 +266,16 @@ void main() {
         encodeFrame(TranscriptFinal(id: 'x', utcStart: '2026-12-11T12:00:00Z', text: 't')),
       ) as Map<String, dynamic>;
       expect(noLatency.containsKey('latency_ms'), isFalse);
+    });
+
+    test('queue telemetry validation rejects invalid bounds', () {
+      for (final bad in <Map<String, dynamic>>[
+        {'v': contractVersion, 'type': 'status', 'state': 'listening', 'detail': '', 'queue_depth': -1},
+        {'v': contractVersion, 'type': 'status', 'state': 'listening', 'detail': '', 'queue_capacity': 0},
+        {'v': contractVersion, 'type': 'state', 'rx': 'listening', 'version': 'v', 'settings': {}, 'messages': [], 'queue_dropped': -2},
+      ]) {
+        expect(() => decodeFrame(jsonEncode(bad)), throwsA(isA<ContractError>()));
+      }
     });
   });
 }

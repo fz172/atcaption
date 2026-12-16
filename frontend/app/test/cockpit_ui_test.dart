@@ -587,4 +587,300 @@ void main() {
       expect(find.byKey(const Key('location_setting_row')), findsOneWidget);
     });
   });
+
+  group('Dropped-utterance warning cards', () {
+    testWidgets('does not render top buffer progress bar even when buffer is full',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final backend = FakeBackend();
+      await tester.pumpWidget(ATCaptionApp(backend: backend));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('daemon_buffer_bar')), findsNothing);
+
+      backend.emitEvent(
+        Status(
+          state: 'transcribing',
+          queueDepth: 8,
+          queueCapacity: 8,
+          queueDropped: 0,
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.byKey(const Key('daemon_buffer_bar')), findsNothing);
+    });
+
+    testWidgets('inserts and coalesces warning cards when buffer overflows and drops utterances',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final backend = FakeBackend(
+        initialMessages: [
+          {
+            'id': 'm1',
+            'utc_start': '2026-12-13T18:40:00Z',
+            'text': 'San Martin traffic, downwind 14.',
+            'is_ownship': false,
+            'latency_ms': 180,
+          },
+        ],
+      );
+      await tester.pumpWidget(ATCaptionApp(backend: backend));
+      await tester.pumpAndSettle();
+
+      // Drop 1 utterance → 1 warning card appears.
+      backend.emitEvent(
+        Status(
+          state: 'transcribing',
+          queueDepth: 8,
+          queueCapacity: 8,
+          queueDropped: 1,
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.byKey(const Key('buffer_drop_badge')), findsOneWidget);
+      expect(find.text('PROCESSING BLOCKED'), findsOneWidget);
+      expect(
+        find.text('Processing blocked — daemon buffer full, 1 utterance dropped.'),
+        findsOneWidget,
+      );
+
+      // Consecutive drops coalesce into the same warning card (now 4).
+      backend.emitEvent(
+        Status(
+          state: 'transcribing',
+          queueDepth: 8,
+          queueCapacity: 8,
+          queueDropped: 4,
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.byKey(const Key('buffer_drop_badge')), findsOneWidget);
+      expect(
+        find.text('Processing blocked — daemon buffer full, 4 utterances dropped.'),
+        findsOneWidget,
+      );
+
+      // A transcript arrives, then another drop → a second warning card is created.
+      backend.emitEvent(
+        TranscriptFinal(
+          id: 'm2',
+          utcStart: '2026-12-13T18:41:00Z',
+          text: 'Cessna 123AB cleared to land.',
+        ),
+      );
+      backend.emitEvent(
+        Status(
+          state: 'transcribing',
+          queueDepth: 8,
+          queueCapacity: 8,
+          queueDropped: 6,
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.byKey(const Key('buffer_drop_badge')), findsNWidgets(2));
+      expect(
+        find.text('Processing blocked — daemon buffer full, 2 utterances dropped.'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('shows drop warning card from StateSnapshot if drops happened before UI connected',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final backend = FakeBackend();
+      await tester.pumpWidget(ATCaptionApp(backend: backend));
+      await tester.pumpAndSettle();
+
+      backend.emitEvent(
+        StateSnapshot(
+          rx: 'transcribing',
+          version: backend.version,
+          settings: Map<String, dynamic>.from(backend.settingsState),
+          messages: const [],
+          queueDepth: 8,
+          queueCapacity: 8,
+          queueDropped: 5,
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.byKey(const Key('daemon_buffer_bar')), findsNothing);
+      expect(
+        find.text('Processing blocked — daemon buffer full, 5 utterances dropped.'),
+        findsOneWidget,
+      );
+    });
+  });
+
+  group('Transcript auto-scroll behavior', () {
+    String longText(String tag) =>
+        '$tag: Palo Alto Tower, Cessna 532 Sierra Lima is ten miles south with information Alpha, requesting full stop landing runway 31.';
+
+    testWidgets('stays pinned to bottom through staggered bursts of tall messages',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final backend = FakeBackend();
+      await tester.pumpWidget(ATCaptionApp(backend: backend));
+      await tester.pumpAndSettle();
+
+      for (var i = 0; i < 25; i++) {
+        backend.emitEvent(
+          TranscriptFinal(
+            id: 'm$i',
+            utcStart: '2026-12-13T18:40:00Z',
+            text: longText('Msg $i'),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await tester.pumpAndSettle();
+
+      final scrollable = tester.state<ScrollableState>(
+        find.descendant(
+          of: find.byKey(const Key('transcript_feed')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      final pos = scrollable.position;
+      expect(pos.maxScrollExtent - pos.pixels, lessThanOrEqualTo(1.0));
+      expect(find.textContaining('Msg 24', findRichText: true), findsOneWidget);
+      expect(find.text('NEW'), findsNothing);
+    });
+
+    testWidgets('manual drag up unpins; LATEST re-pins and resumes auto-scroll',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final initial = List<Map<String, dynamic>>.generate(
+        15,
+        (i) => {
+          'id': 'seed_$i',
+          'utc_start': '2026-12-13T18:40:00Z',
+          'text': longText('Seed $i'),
+          'is_ownship': false,
+          'latency_ms': 180,
+        },
+      );
+      final backend = FakeBackend(initialMessages: initial);
+      await tester.pumpWidget(ATCaptionApp(backend: backend));
+      await tester.pumpAndSettle();
+
+      // Drag downward (content moves down, scrolling upward into history).
+      await tester.drag(find.byKey(const Key('transcript_feed')), const Offset(0, 350));
+      await tester.pumpAndSettle();
+
+      backend.emitEvent(
+        TranscriptFinal(
+          id: 'm_unpinned',
+          utcStart: '2026-12-13T18:41:00Z',
+          text: longText('UnpinnedMsg'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final scrollable = tester.state<ScrollableState>(
+        find.descendant(
+          of: find.byKey(const Key('transcript_feed')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      expect(
+        scrollable.position.maxScrollExtent - scrollable.position.pixels,
+        greaterThan(60.0),
+      );
+      expect(find.text('NEW'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('latest_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('UnpinnedMsg', findRichText: true), findsOneWidget);
+      expect(find.text('LATEST'), findsOneWidget);
+
+      backend.emitEvent(
+        TranscriptFinal(
+          id: 'm_repinned',
+          utcStart: '2026-12-13T18:42:00Z',
+          text: longText('RepinnedMsg'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        scrollable.position.maxScrollExtent - scrollable.position.pixels,
+        lessThanOrEqualTo(1.0),
+      );
+      expect(find.textContaining('RepinnedMsg', findRichText: true), findsOneWidget);
+    });
+
+    testWidgets('stays pinned when card heights grow (font size increase)',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final initial = List<Map<String, dynamic>>.generate(
+        15,
+        (i) => {
+          'id': 'font_$i',
+          'utc_start': '2026-12-13T18:40:00Z',
+          'text': longText('FontMsg $i'),
+          'is_ownship': false,
+          'latency_ms': 180,
+        },
+      );
+      final backend = FakeBackend(
+        initialMessages: initial,
+        initialSettings: const {'font_size_pt': 20},
+      );
+      await tester.pumpWidget(ATCaptionApp(backend: backend));
+      await tester.pumpAndSettle();
+
+      final biggerSettings = Map<String, dynamic>.from(backend.settingsState)
+        ..['font_size_pt'] = 28;
+      backend.emitEvent(
+        StateSnapshot(
+          rx: backend.rxState,
+          version: backend.version,
+          settings: biggerSettings,
+          messages: initial,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final scrollable = tester.state<ScrollableState>(
+        find.descendant(
+          of: find.byKey(const Key('transcript_feed')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      expect(
+        scrollable.position.maxScrollExtent - scrollable.position.pixels,
+        lessThanOrEqualTo(1.0),
+      );
+      expect(find.textContaining('FontMsg 14', findRichText: true), findsOneWidget);
+    });
+  });
 }

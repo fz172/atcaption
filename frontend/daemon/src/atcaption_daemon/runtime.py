@@ -256,7 +256,8 @@ class DaemonRuntime:
         self._gps_device_override = gps_device
 
         self._gate = EnergyGate(threshold=DEFAULT_SQUELCH, **(gate_kwargs or {}))
-        self._queue: queue.Queue[Any] = queue.Queue(maxsize=max(1, queue_maxsize))
+        self._queue_capacity = max(1, queue_maxsize)
+        self._queue: queue.Queue[Any] = queue.Queue(maxsize=self._queue_capacity)
         self._buffer: deque[dict[str, Any]] = deque(maxlen=max(1, buffer_n))
 
         self._paused = threading.Event()
@@ -270,6 +271,9 @@ class DaemonRuntime:
         self._stopped = False
 
         self._rx = RX_LISTENING
+        self._rx_detail = ""
+        self._dropped_count = 0
+        self._last_queue_snapshot: tuple[int, int] | None = None
         self._rx_lock = threading.Lock()
         self._worker_busy = False
         self._settings: Settings = settings_store.current
@@ -583,11 +587,18 @@ class DaemonRuntime:
     # -- state snapshot (get_state / connect push) --------------------------------------
 
     def build_state(self) -> State:
+        with self._rx_lock:
+            rx = self._rx
+            depth = min(self._queue_capacity, self._queue.qsize())
+            dropped = self._dropped_count
         return State(
-            rx=self.rx,
+            rx=rx,
             version=self._version,
             settings=self._settings_wire(self._settings),
             messages=list(self._buffer),
+            queue_depth=depth,
+            queue_capacity=self._queue_capacity,
+            queue_dropped=dropped,
         )
 
     def _settings_wire(self, s: Settings) -> dict[str, Any]:
@@ -766,12 +777,15 @@ class DaemonRuntime:
                 self._queue.put_nowait(item)
             except queue.Full:
                 pass
+            with self._rx_lock:
+                self._dropped_count += 1
             self._emit_event(
                 Diagnostics(
                     level="warn",
                     msg="inference queue full; dropped the oldest utterance",
                 )
             )
+        self._emit_queue_status()
 
     # -- internals: inference worker ---------------------------------------------------------
 
@@ -790,6 +804,8 @@ class DaemonRuntime:
                     break
                 self._worker_busy = True
                 item.t_start = time.monotonic()  # P2.2: queue dwell = t_start − t_submit
+                if self._paused.is_set():
+                    self._emit_queue_status()
                 self._process_segment(item)
             finally:
                 self._worker_busy = False
@@ -1237,10 +1253,43 @@ class DaemonRuntime:
 
     def _set_rx(self, state: str, detail: str = "") -> None:
         with self._rx_lock:
-            if self._rx == state:
+            depth = min(self._queue_capacity, self._queue.qsize())
+            dropped = self._dropped_count
+            snap = (depth, dropped)
+            if self._rx == state and self._rx_detail == detail and self._last_queue_snapshot == snap:
                 return
             self._rx = state
-        self._emit_event(Status(state=state, detail=detail))
+            self._rx_detail = detail
+            self._last_queue_snapshot = snap
+        self._emit_event(
+            Status(
+                state=state,
+                detail=detail,
+                queue_depth=depth,
+                queue_capacity=self._queue_capacity,
+                queue_dropped=dropped,
+            )
+        )
+
+    def _emit_queue_status(self) -> None:
+        with self._rx_lock:
+            depth = min(self._queue_capacity, self._queue.qsize())
+            dropped = self._dropped_count
+            snap = (depth, dropped)
+            if self._last_queue_snapshot == snap:
+                return
+            self._last_queue_snapshot = snap
+            state = self._rx
+            detail = self._rx_detail
+        self._emit_event(
+            Status(
+                state=state,
+                detail=detail,
+                queue_depth=depth,
+                queue_capacity=self._queue_capacity,
+                queue_dropped=dropped,
+            )
+        )
 
     def _emit_event(self, frame: Frame) -> None:
         # §9: every diagnostics frame also lands in events.jsonl (recorder

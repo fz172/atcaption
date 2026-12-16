@@ -854,3 +854,41 @@ def test_real_daemon_stack_uses_populated_airport_runways(tmp_path):
     assert "13" in cur2.active_runways and "31" in cur2.active_runways
     f2 = run_utterance(rt2, s2, t2, ev2)
     assert f2.text == "Right base 31."
+
+
+def test_runtime_emits_queue_depth_and_drop_count(tmp_path, stacks):
+    """Status and build_state() expose live queue_depth, queue_capacity, queue_dropped."""
+    gate = threading.Event()
+    script = (
+        ONE_UTTERANCE
+        + tone_frames(20) + silence_frames(20)
+        + tone_frames(20) + silence_frames(20)
+        + tone_frames(20) + silence_frames(20)
+    )
+    source = ScriptedSource(script)
+    tr = FakeTranscriber(text="Roger.", block=gate)
+    rt, _, events = make_runtime(tmp_path, source, tr, stacks, queue_maxsize=1)
+    rt.start()
+    try:
+        assert tr.entered.wait(timeout=5.0)
+        assert wait_until(
+            lambda: any(
+                isinstance(e, Status) and (e.queue_dropped or 0) >= 1
+                for e in events
+            ),
+            timeout=5.0,
+        )
+        snap = rt.build_state()
+        assert snap.queue_capacity == 1
+        assert snap.queue_depth is not None and 0 <= snap.queue_depth <= 1
+        assert snap.queue_dropped is not None and snap.queue_dropped >= 1
+
+        gate.set()
+        assert wait_until(lambda: rt.rx == "listening", timeout=5.0)
+        statuses = of_type(events, Status)
+        assert statuses[-1].queue_depth == 0
+        assert statuses[-1].queue_capacity == 1
+        assert statuses[-1].queue_dropped == snap.queue_dropped
+    finally:
+        gate.set()
+        rt.stop()

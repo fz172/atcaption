@@ -26,6 +26,10 @@ class MessageCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (item.isWarning) {
+      return _buildWarningCard();
+    }
+
     final cleanCallsign = callsign.trim();
     final isAlert = item.isOwnship ||
         (cleanCallsign.isNotEmpty &&
@@ -131,6 +135,78 @@ class MessageCard extends StatelessWidget {
                   ),
                 ),
               ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWarningCard() {
+    return RepaintBoundary(
+      child: Container(
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 14 : 18,
+          vertical: compact ? 10 : 12,
+        ),
+        decoration: BoxDecoration(
+          color: CockpitTokens.errorRed.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: CockpitTokens.errorRed.withValues(alpha: 0.75),
+            width: 1.6,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Text(
+                  item.utcTime,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    fontFamily: CockpitTokens.monoFontFamily,
+                    color: CockpitTokens.textMuted,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                const Icon(
+                  Icons.warning_amber_rounded,
+                  size: 16,
+                  color: CockpitTokens.errorRed,
+                ),
+                const SizedBox(width: 6),
+                Container(
+                  key: const Key('buffer_drop_badge'),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: CockpitTokens.errorRed.withValues(alpha: 0.2),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: const Text(
+                    'PROCESSING BLOCKED',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 0.6,
+                      color: CockpitTokens.errorRed,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            SizedBox(height: compact ? 4 : 6),
+            Text(
+              item.text,
+              style: TextStyle(
+                fontSize: (fontSizePt * 0.85).clamp(15.0, 24.0),
+                height: 1.3,
+                fontWeight: FontWeight.w700,
+                fontFamily: CockpitTokens.fontFamily,
+                color: CockpitTokens.textPrimary,
+              ),
+            ),
           ],
         ),
       ),

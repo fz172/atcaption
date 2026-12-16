@@ -247,3 +247,21 @@ def test_rejects_bool_version_and_non_finite_floats():
             decode_line(f'{{"v": 1, "type": "set_hotword_radius", "nm": {bad}}}')
         with pytest.raises(ContractError, match="finite"):
             decode_line(f'{{"v": 1, "type": "set_squelch", "threshold": {bad}}}')
+
+
+def test_status_and_state_queue_fields_roundtrip_and_validate():
+    st = decode_line(encode_frame(Status(state="transcribing", detail="", queue_depth=3, queue_capacity=8, queue_dropped=1)))
+    assert isinstance(st, Status)
+    assert (st.queue_depth, st.queue_capacity, st.queue_dropped) == (3, 8, 1)
+
+    sn = decode_line(encode_frame(State(rx="listening", version="v", settings={}, messages=[], queue_depth=0, queue_capacity=8, queue_dropped=4)))
+    assert isinstance(sn, State)
+    assert (sn.queue_depth, sn.queue_capacity, sn.queue_dropped) == (0, 8, 4)
+
+    for bad in (
+        {"v": 1, "type": "status", "state": "listening", "detail": "", "queue_depth": -1},
+        {"v": 1, "type": "status", "state": "listening", "detail": "", "queue_capacity": 0},
+        {"v": 1, "type": "state", "rx": "listening", "version": "v", "settings": {}, "messages": [], "queue_dropped": -2},
+    ):
+        with pytest.raises(ContractError):
+            decode_line(json.dumps(bad))

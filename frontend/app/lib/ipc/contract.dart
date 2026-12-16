@@ -132,15 +132,30 @@ class TranscriptFinal implements Event {
 
 /// RX badge / daemon state changes.
 class Status implements Event {
-  Status({required this.state, this.detail = ''});
+  Status({
+    required this.state,
+    this.detail = '',
+    this.queueDepth,
+    this.queueCapacity,
+    this.queueDropped,
+  });
 
   @override
   final String type = 'status';
   final String state;
   final String detail;
+  final int? queueDepth;
+  final int? queueCapacity;
+  final int? queueDropped;
 
   @override
-  Map<String, dynamic> toJson() => _envelope(type, {'state': state, 'detail': detail});
+  Map<String, dynamic> toJson() => _envelope(type, {
+        'state': state,
+        'detail': detail,
+        'queue_depth': queueDepth,
+        'queue_capacity': queueCapacity,
+        'queue_dropped': queueDropped,
+      });
 }
 
 /// Device errors, clipping warnings, restart notices.
@@ -165,6 +180,9 @@ class StateSnapshot implements Event {
     this.version = '',
     this.settings = const <String, dynamic>{},
     this.messages = const <Map<String, dynamic>>[],
+    this.queueDepth,
+    this.queueCapacity,
+    this.queueDropped,
   });
 
   @override
@@ -173,6 +191,9 @@ class StateSnapshot implements Event {
   final String version;
   final Map<String, dynamic> settings;
   final List<Map<String, dynamic>> messages;
+  final int? queueDepth;
+  final int? queueCapacity;
+  final int? queueDropped;
 
   @override
   Map<String, dynamic> toJson() => _envelope(type, {
@@ -180,6 +201,9 @@ class StateSnapshot implements Event {
         'version': version,
         'settings': settings,
         'messages': messages,
+        'queue_depth': queueDepth,
+        'queue_capacity': queueCapacity,
+        'queue_dropped': queueDropped,
       });
 }
 
@@ -364,7 +388,14 @@ Event _decodeEvent(String t, Map<String, dynamic> d) {
       if (!rxStates.contains(state)) {
         throw ContractError("status.state '$state' not in $rxStates");
       }
-      return Status(state: state, detail: _str(d, 'detail'));
+      final q = _decodeQueueFields(d, 'status');
+      return Status(
+        state: state,
+        detail: _str(d, 'detail'),
+        queueDepth: q.$1,
+        queueCapacity: q.$2,
+        queueDropped: q.$3,
+      );
     case 'diagnostics':
       final level = _str(d, 'level');
       if (!diagLevels.contains(level)) {
@@ -376,11 +407,15 @@ Event _decodeEvent(String t, Map<String, dynamic> d) {
       if (!rxStates.contains(rx)) {
         throw ContractError("state.rx '$rx' not in $rxStates");
       }
+      final q = _decodeQueueFields(d, 'state');
       return StateSnapshot(
         rx: rx,
         version: _str(d, 'version'),
         settings: _dict(d, 'settings'),
         messages: _listOfDicts(d, 'messages'),
+        queueDepth: q.$1,
+        queueCapacity: q.$2,
+        queueDropped: q.$3,
       );
     case 'ack':
       final cmd = _str(d, 'cmd', nonempty: true);
@@ -394,6 +429,22 @@ Event _decodeEvent(String t, Map<String, dynamic> d) {
       return Ack(cmd: cmd, ok: _bool(d, 'ok'), error: err as String?);
   }
   throw ContractError("unknown event type '$t'"); // unreachable
+}
+
+(int?, int?, int?) _decodeQueueFields(Map<String, dynamic> d, String frameType) {
+  final qd = _intOrNull(d, 'queue_depth');
+  final qc = _intOrNull(d, 'queue_capacity');
+  final qdr = _intOrNull(d, 'queue_dropped');
+  if (qd != null && qd < 0) {
+    throw ContractError('$frameType.queue_depth must be >= 0, got $qd');
+  }
+  if (qc != null && qc <= 0) {
+    throw ContractError('$frameType.queue_capacity must be > 0, got $qc');
+  }
+  if (qdr != null && qdr < 0) {
+    throw ContractError('$frameType.queue_dropped must be >= 0, got $qdr');
+  }
+  return (qd, qc, qdr);
 }
 
 Command _decodeCommand(String t, Map<String, dynamic> d) {

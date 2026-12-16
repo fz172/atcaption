@@ -2,6 +2,7 @@
 library;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import '../ipc/client.dart';
 import '../state/cockpit_controller.dart';
@@ -26,6 +27,11 @@ class _CockpitScreenState extends State<CockpitScreen> {
   bool _hasUnseenBelow = false;
   int _lastMessageCount = 0;
   String _lastTailKey = '';
+  int _programmaticScrolls = 0;
+  int _scrollGeneration = 0;
+  bool _postFrameScrollScheduled = false;
+  bool _pendingAnimate = false;
+  int _followUpJumps = 0;
 
   @override
   void initState() {
@@ -56,13 +62,23 @@ class _CockpitScreenState extends State<CockpitScreen> {
 
   void _syncScrollState({bool initial = false}) {
     final msgs = widget.controller.messages;
-    final tailKey = msgs.isEmpty ? '' : '${msgs.last.id}:${msgs.last.text.length}';
+    final String tailKey;
+    if (msgs.isEmpty) {
+      tailKey = '';
+    } else if (msgs.length == 1) {
+      tailKey = '${msgs.last.id}:${msgs.last.text.length}';
+    } else {
+      final prev = msgs[msgs.length - 2];
+      final last = msgs.last;
+      tailKey = '${prev.id}:${prev.text.length}|${last.id}:${last.text.length}';
+    }
     final changed = msgs.length != _lastMessageCount || tailKey != _lastTailKey;
     _lastMessageCount = msgs.length;
     _lastTailKey = tailKey;
     if (!changed && !initial) return;
 
     if (_pinnedToBottom) {
+      _followUpJumps = 0;
       _scrollToBottom(animate: !initial);
     } else if (msgs.isNotEmpty && !_hasUnseenBelow) {
       setState(() => _hasUnseenBelow = true);
@@ -70,38 +86,149 @@ class _CockpitScreenState extends State<CockpitScreen> {
   }
 
   void _scrollToBottom({bool animate = true}) {
+    if (_postFrameScrollScheduled) {
+      if (!animate) {
+        _pendingAnimate = false;
+      }
+      return;
+    }
+    _postFrameScrollScheduled = true;
+    _pendingAnimate = animate;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scrollController.hasClients) return;
-      final target = _scrollController.position.maxScrollExtent;
-      if (animate) {
-        _scrollController.animateTo(
-          target,
-          duration: const Duration(milliseconds: 240),
-          curve: Curves.easeOut,
-        );
-      } else {
+      _postFrameScrollScheduled = false;
+      final shouldAnimate = _pendingAnimate;
+      if (!mounted || !_scrollController.hasClients || !_pinnedToBottom) return;
+      _performProgrammaticScroll(animate: shouldAnimate);
+    });
+  }
+
+  void _performProgrammaticScroll({required bool animate}) {
+    final pos = _scrollController.position;
+    final target = pos.maxScrollExtent;
+    if ((target - pos.pixels).abs() <= 0.5) return;
+
+    final gen = ++_scrollGeneration;
+    _programmaticScrolls++;
+
+    if (!animate) {
+      try {
         _scrollController.jumpTo(target);
+      } finally {
+        _programmaticScrolls = (_programmaticScrolls - 1).clamp(0, 1 << 20);
+      }
+      if (mounted &&
+          _pinnedToBottom &&
+          _scrollController.hasClients &&
+          gen == _scrollGeneration &&
+          _followUpJumps < 5 &&
+          (_scrollController.position.maxScrollExtent -
+                  _scrollController.position.pixels) >
+              1.0) {
+        _followUpJumps++;
+        _scrollToBottom(animate: false);
+      }
+      return;
+    }
+
+    _scrollController
+        .animateTo(
+      target,
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOut,
+    )
+        .whenComplete(() {
+      _programmaticScrolls = (_programmaticScrolls - 1).clamp(0, 1 << 20);
+      if (!mounted ||
+          !_scrollController.hasClients ||
+          gen != _scrollGeneration ||
+          !_pinnedToBottom) {
+        return;
+      }
+      final currentPos = _scrollController.position;
+      if ((currentPos.maxScrollExtent - currentPos.pixels) > 1.0 &&
+          _followUpJumps < 5) {
+        _followUpJumps++;
+        _scrollToBottom(animate: false);
       }
     });
   }
 
   void _jumpToLatest() {
+    _followUpJumps = 0;
     setState(() {
       _pinnedToBottom = true;
       _hasUnseenBelow = false;
     });
-    _scrollToBottom();
+    _scrollToBottom(animate: true);
   }
 
   bool _onScrollNotification(ScrollNotification notification) {
     if (!_scrollController.hasClients) return false;
     final pos = _scrollController.position;
     final atBottom = (pos.maxScrollExtent - pos.pixels) <= 60.0;
-    if (atBottom != _pinnedToBottom || (atBottom && _hasUnseenBelow)) {
-      setState(() {
-        _pinnedToBottom = atBottom;
-        if (atBottom) _hasUnseenBelow = false;
-      });
+
+    if (notification is ScrollStartNotification) {
+      if (notification.dragDetails != null) {
+        ++_scrollGeneration;
+      }
+      return false;
+    }
+
+    if (notification is UserScrollNotification) {
+      if (notification.direction == ScrollDirection.forward) {
+        ++_scrollGeneration;
+        if (!atBottom && _pinnedToBottom) {
+          setState(() => _pinnedToBottom = false);
+        }
+      } else if (atBottom && (!_pinnedToBottom || _hasUnseenBelow)) {
+        setState(() {
+          _pinnedToBottom = true;
+          _hasUnseenBelow = false;
+        });
+      }
+      return false;
+    }
+
+    if (notification is ScrollUpdateNotification) {
+      final userUpward = (notification.scrollDelta ?? 0.0) < -0.5;
+      final isUserDriven =
+          notification.dragDetails != null || userUpward || _programmaticScrolls == 0;
+      if (!isUserDriven) return false;
+
+      if (notification.dragDetails != null || userUpward) {
+        ++_scrollGeneration;
+      }
+      if (atBottom != _pinnedToBottom || (atBottom && _hasUnseenBelow)) {
+        setState(() {
+          _pinnedToBottom = atBottom;
+          if (atBottom) _hasUnseenBelow = false;
+        });
+      }
+      return false;
+    }
+
+    if (notification is ScrollEndNotification) {
+      if (_programmaticScrolls == 0 &&
+          atBottom &&
+          (!_pinnedToBottom || _hasUnseenBelow)) {
+        setState(() {
+          _pinnedToBottom = true;
+          _hasUnseenBelow = false;
+        });
+      }
+      return false;
+    }
+
+    return false;
+  }
+
+  bool _onScrollMetricsNotification(ScrollMetricsNotification notification) {
+    if (!_pinnedToBottom || _programmaticScrolls > 0 || _postFrameScrollScheduled) {
+      return false;
+    }
+    if ((notification.metrics.maxScrollExtent - notification.metrics.pixels) > 1.0) {
+      _followUpJumps = 0;
+      _scrollToBottom(animate: false);
     }
     return false;
   }
@@ -388,28 +515,31 @@ class _CockpitScreenState extends State<CockpitScreen> {
 
     return Container(
       color: CockpitTokens.bg,
-      child: NotificationListener<ScrollNotification>(
-        onNotification: _onScrollNotification,
-        child: ListView.separated(
-          key: const Key('transcript_feed'),
-          controller: _scrollController,
-          padding: EdgeInsets.symmetric(
-            horizontal: isCompact ? 12 : 18,
-            vertical: isCompact ? 10 : 16,
+      child: NotificationListener<ScrollMetricsNotification>(
+        onNotification: _onScrollMetricsNotification,
+        child: NotificationListener<ScrollNotification>(
+          onNotification: _onScrollNotification,
+          child: ListView.separated(
+            key: const Key('transcript_feed'),
+            controller: _scrollController,
+            padding: EdgeInsets.symmetric(
+              horizontal: isCompact ? 12 : 18,
+              vertical: isCompact ? 10 : 16,
+            ),
+            itemCount: msgs.length,
+            separatorBuilder: (_, _) => SizedBox(height: isCompact ? 8 : 12),
+            itemBuilder: (context, index) {
+              final item = msgs[index];
+              return MessageCard(
+                key: ValueKey<String>(item.id),
+                item: item,
+                callsign: c.settings.callsign,
+                fontSizePt: c.settings.fontSizePt,
+                isPaused: c.isPaused,
+                compact: isCompact,
+              );
+            },
           ),
-          itemCount: msgs.length,
-          separatorBuilder: (_, _) => SizedBox(height: isCompact ? 8 : 12),
-          itemBuilder: (context, index) {
-            final item = msgs[index];
-            return MessageCard(
-              key: ValueKey<String>(item.id),
-              item: item,
-              callsign: c.settings.callsign,
-              fontSizePt: c.settings.fontSizePt,
-              isPaused: c.isPaused,
-              compact: isCompact,
-            );
-          },
         ),
       ),
     );
