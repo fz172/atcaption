@@ -50,6 +50,7 @@ class PostProcessContext:
     nearby_airports: tuple[str, ...] = ()
     active_runways: tuple[str, ...] = ()
     callsign: str | None = None
+    nearby_callsigns: tuple[str, ...] = ()
     duration_sec: float | None = None
 
     def __post_init__(self) -> None:

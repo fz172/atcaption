@@ -88,6 +88,7 @@ def run_postprocess(
             nearby_airports=context.nearby_airports,
             active_runways=context.active_runways,
             callsign=context.callsign,
+            nearby_callsigns=context.nearby_callsigns,
             duration_sec=context.duration_sec,
         )
     else:

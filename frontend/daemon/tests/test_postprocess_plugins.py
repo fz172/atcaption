@@ -28,6 +28,7 @@ def test_builtin_plugins_auto_discovered_and_sorted():
         "awos_dewpoint",
         "runway_validator",
         "airport_name_repair",
+        "adsb_callsign_cleanup",
         "altimeter_format",
         "altitude_format",
         "frequency_format",
@@ -99,6 +100,7 @@ def test_all_builtin_plugins_are_idempotent():
         "San Martin Airport. Automated weather observation 1850 Zulu weather. Temperature 12 Celsius. 2.1 Celsius. Altimeter 3029 inches of mercury.",
         "Hotel runway 31 contact tower 13362, climb and maintain 12000 feet, Cessna 123ab.",
         "San Martin traffic experimental 532 Sierra Lima departing runway 414 left close traffic.",
+        "San Martin traffic, experimental 532 Sierra leva on the right downwind Runway 32.",
         "I think I've done this one time before, one more time, the last one.",
     ]
     ctx = PostProcessContext(
@@ -107,6 +109,7 @@ def test_all_builtin_plugins_are_idempotent():
         nearby_airports=("San Martin", "Reid-Hillview"),
         active_runways=("14", "32"),
         callsign="N532SL",
+        nearby_callsigns=("N532SL", "N6539H", "N3151E"),
     )
     for sample in samples:
         once = pp.run_postprocess(sample, context=ctx)
@@ -233,3 +236,69 @@ def test_display_format_altimeter_altitude_frequency_and_casing():
     # Ordinals and unit suffixes must NOT be uppercased as tail numbers.
     out3 = pp.run_postprocess("1st time 12kt 10ft n532sl runway 9l.", context=ctx)
     assert out3 == "1st time 12kt 10ft N532SL Runway 9L."
+
+
+def test_adsb_callsign_faa_parser_and_nato_similarity():
+    from atcaption.postprocess.plugins.adsb_callsign import nato_similarity, parse_faa_n_tail
+
+    assert parse_faa_n_tail("N532SL") == ("N532SL", "532", "SL", "2", "32")
+    assert parse_faa_n_tail("N6539H") == ("N6539H", "6539", "H", "39", None)
+    assert parse_faa_n_tail("N12345") == ("N12345", "12345", "", "345", None)
+    for invalid in ("N5761696", "N032SL", "N123IO", "SWA123", "N12345A"):
+        assert parse_faa_n_tail(invalid) is None
+
+    assert nato_similarity("leva", "lima") >= 0.70
+    assert nato_similarity("max", "mike") >= 0.70
+    assert nato_similarity("sarah", "sierra") >= 0.70
+    for stopword, target in (("left", "lima"), ("downwind", "delta"), ("turning", "tango")):
+        assert nato_similarity(stopword, target) == 0.0
+
+
+def test_adsb_callsign_cleanup_rules_and_guards():
+    # R1: canonicalize NATO spelling only when active tail matches.
+    kpao_ctx = PostProcessContext(mode="display", nearby_callsigns=("N172AL", "N912VM", "N530SZ"))
+    assert pp.run_postprocess("Cessna 172 Alfa Lima.", context=kpao_ctx) == "Cessna 172 Alpha Lima."
+    assert pp.run_postprocess("Cessna 172 Alfa Lima.", mode="display") == "Cessna 172 Alfa Lima."
+
+    # R2a & R2b: garbled trailing NATO word + homophone; ATC stopword veto blocks "left".
+    e16_ctx = PostProcessContext(mode="display", nearby_callsigns=("N532SL", "N6539H", "N3151E"))
+    assert pp.run_postprocess(
+        "experimental 532 Sierra leva", context=e16_ctx
+    ) == "Experimental 532 Sierra Lima"
+    assert pp.run_postprocess(
+        "Midfield, right downwind runway 31 to Victor max.", context=kpao_ctx
+    ) == "Midfield, right downwind Runway 31 2 Victor Mike."
+    assert pp.run_postprocess(
+        "532 Sierra left downwind.", context=e16_ctx
+    ) == "532 Sierra left downwind."
+
+    # R3: garbled digit token inside active tail.
+    assert pp.run_postprocess(
+        "New traffic 653 ine Hotel left base 14.", context=e16_ctx
+    ) == "New traffic 6539 Hotel left base 14."
+    assert pp.run_postprocess(
+        "Cessna 315 line Echo.", context=e16_ctx
+    ) == "Cessna 3151 Echo."
+
+    # R4a & R4b: FAA >5-char length cap + ATIS/unknown guards.
+    assert pp.run_postprocess("696539 Hotel.", context=e16_ctx) == "6539 Hotel."
+    assert pp.run_postprocess("7530, Sierra Zulu.", context=kpao_ctx) == "530 Sierra Zulu."
+    all_digit_ctx = PostProcessContext(mode="display", nearby_callsigns=("N12345",))
+    assert pp.run_postprocess("November 1234529.", context=all_digit_ctx) == "November 12345 29."
+    assert pp.run_postprocess(
+        "with information November 1234529.", context=all_digit_ctx
+    ) == "With information November 1234529."
+    assert pp.run_postprocess("November 5761696.", context=e16_ctx) == "November 5761696."
+
+    # R5: anchored 1-digit near-miss, 1-letter cue requirement, and tie-break no-op.
+    assert pp.run_postprocess("032 Sierra Lima.", context=e16_ctx) == "532 Sierra Lima."
+    assert pp.run_postprocess("Cessna 2151 Echo.", context=e16_ctx) == "Cessna 3151 Echo."
+    assert pp.run_postprocess("2151 Echo.", context=e16_ctx) == "2151 Echo."
+    tied_ctx = PostProcessContext(mode="display", nearby_callsigns=("N3151E", "N4151E"))
+    assert pp.run_postprocess("Cessna 2151 Echo.", context=tied_ctx) == "Cessna 2151 Echo."
+
+    # Ownship callsign works without nearby_callsigns; mode="eval" skips display plugin.
+    ownship_ctx = PostProcessContext(mode="display", callsign="N532SL")
+    assert pp.run_postprocess("532 Sierra leva.", context=ownship_ctx) == "532 Sierra Lima."
+    eval_ctx = PostProcessContext(mode="eval", nearby_callsigns=("N532SL",))
+    assert pp.run_postprocess("532 Sierra leva.", context=eval_ctx) == "532 sierra leva."
