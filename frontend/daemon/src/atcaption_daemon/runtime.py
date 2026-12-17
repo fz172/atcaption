@@ -88,6 +88,7 @@ from atcaption_daemon.ipc.contract import (
 )
 from atcaption_daemon.latency import LatencyCollector, LatencyRow
 from atcaption_daemon.pipeline.output import process_final
+from atcaption_daemon.pipeline.session_memory import SessionCallsignMemory
 from atcaption_daemon.settings import DEFAULT_SQUELCH, Settings, SettingsStore
 from atcaption_daemon.stt.server_backend import ServerUnavailable
 
@@ -295,6 +296,9 @@ class DaemonRuntime:
         # a lost right after a gained must still report — flapping is capped
         # per edge, not across edges)
         self._overlay_pos: tuple[float, float] | None = None  # last build position
+
+        # -- P4.12 rolling session callsign memory (fallback when ADS-B offline) ---
+        self._session_callsigns = SessionCallsignMemory()
 
         # -- P2.2 latency collection (opt-in; §11.2/§6.4) ----------------------------
         self._latency = latency
@@ -518,6 +522,7 @@ class DaemonRuntime:
             self._gps_drives = False
             self._loc_gen += 1
         stack = self._apply_settings_to_stack()
+        self._session_callsigns.clear()
         where = ident if ident else f"{lat:.4f},{lon:.4f}"
         self._emit_event(
             Diagnostics(
@@ -885,10 +890,13 @@ class DaemonRuntime:
             active_airport=getattr(stack, "active_airport", None),
             nearby_airports=getattr(stack, "overlay_airports", ()),
             active_runways=getattr(stack, "active_runways", ()),
+            active_frequencies=getattr(stack, "active_frequencies", ()),
             callsign=callsign or None,
+            nearby_callsigns=self._session_callsigns.active_tails(),
             duration_sec=duration,
         )
         proc = process_final(result.text, duration_sec=duration, context=ctx)
+        self._session_callsigns.observe(proc.text)
         t_final = time.monotonic()
         e2e_ms_exact = max(0.0, (t_final - p.t_submit) * 1000.0)
         latency_ms = int(e2e_ms_exact)

@@ -30,8 +30,10 @@ from atcaption.airports import derive_spoken_name
 
 OURAIRPORTS_URL = "https://davidmegginson.github.io/ourairports-data/airports.csv"
 OURAIRPORTS_RUNWAYS_URL = "https://davidmegginson.github.io/ourairports-data/runways.csv"
+OURAIRPORTS_FREQUENCIES_URL = "https://davidmegginson.github.io/ourairports-data/airport-frequencies.csv"
 DEFAULT_OUT = Path("config/airport_coords.csv")
 DEFAULT_RUNWAYS_OUT = Path("config/airport_runways.csv")
+DEFAULT_FREQUENCIES_OUT = Path("config/airport_frequencies.csv")
 FIELDS = ["ident", "name", "spoken_name", "type", "municipality", "lat", "lon"]
 
 
@@ -56,6 +58,28 @@ def download_runways_source(cache: Path) -> Path:
     return _download_file(OURAIRPORTS_RUNWAYS_URL, cache / "ourairports_runways.csv", min_bytes=500_000)
 
 
+def download_frequencies_source(cache: Path) -> Path:
+    """Download (or reuse cached) OurAirports airport-frequencies.csv."""
+    return _download_file(
+        OURAIRPORTS_FREQUENCIES_URL, cache / "ourairports_frequencies.csv", min_bytes=100_000
+    )
+
+
+def _normalize_vhf_mhz(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    try:
+        val = float(raw.strip())
+    except ValueError:
+        return None
+    if not (118.0 <= val <= 136.995):
+        return None
+    formatted = f"{val:.3f}".rstrip("0")
+    if formatted.endswith("."):
+        formatted += "0"
+    return formatted
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="build_airport_index", description=__doc__.splitlines()[0])
     parser.add_argument("--cache-dir", type=Path, default=Path("models/cache/ourairports"),
@@ -68,6 +92,9 @@ def main() -> None:
     parser.add_argument("--with-runways", action="store_true",
                         help="Also download OurAirports runways.csv and write ident->runways index")
     parser.add_argument("--runways-out", type=Path, default=DEFAULT_RUNWAYS_OUT)
+    parser.add_argument("--with-frequencies", action="store_true",
+                        help="Also download OurAirports airport-frequencies.csv and write ident->frequencies index")
+    parser.add_argument("--frequencies-out", type=Path, default=DEFAULT_FREQUENCIES_OUT)
     args = parser.parse_args()
 
     src = download_source(args.cache_dir)
@@ -146,6 +173,27 @@ def main() -> None:
             for ident in sorted(by_ident):
                 writer.writerow({"ident": ident, "runways": "|".join(by_ident[ident])})
         print(f"Wrote {args.runways_out} ({len(by_ident)} airports with runways)")
+    if args.with_frequencies:
+        freq_src = download_frequencies_source(args.cache_dir)
+        freqs_by_ident: dict[str, list[str]] = {}
+        with open(freq_src, newline="", encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                ident = (r.get("airport_ident") or "").strip().upper()
+                if ident not in seen:
+                    continue
+                norm = _normalize_vhf_mhz(r.get("frequency_mhz"))
+                if not norm:
+                    continue
+                bucket = freqs_by_ident.setdefault(ident, [])
+                if norm not in bucket:
+                    bucket.append(norm)
+        args.frequencies_out.parent.mkdir(parents=True, exist_ok=True)
+        with open(args.frequencies_out, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=["ident", "frequencies"])
+            writer.writeheader()
+            for ident in sorted(freqs_by_ident):
+                writer.writerow({"ident": ident, "frequencies": "|".join(freqs_by_ident[ident])})
+        print(f"Wrote {args.frequencies_out} ({len(freqs_by_ident)} airports with VHF COM frequencies)")
     print("Source: OurAirports (public domain) — credit appreciated, not required.")
 
 

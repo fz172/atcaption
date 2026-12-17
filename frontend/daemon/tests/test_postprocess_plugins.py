@@ -27,8 +27,10 @@ def test_builtin_plugins_auto_discovered_and_sorted():
         "spoken_numbers",
         "awos_dewpoint",
         "runway_validator",
+        "atc_phrase_cleanup",
         "airport_name_repair",
         "adsb_callsign_cleanup",
+        "frequency_validator",
         "altimeter_format",
         "altitude_format",
         "frequency_format",
@@ -101,6 +103,7 @@ def test_all_builtin_plugins_are_idempotent():
         "Hotel runway 31 contact tower 13362, climb and maintain 12000 feet, Cessna 123ab.",
         "San Martin traffic experimental 532 Sierra Lima departing runway 414 left close traffic.",
         "San Martin traffic, experimental 532 Sierra leva on the right downwind Runway 32.",
+        "San Martin traffic entering 324 high speed, maneuvering to enter 245, for left traffic, contact tower eighteen six.",
         "I think I've done this one time before, one more time, the last one.",
     ]
     ctx = PostProcessContext(
@@ -108,6 +111,7 @@ def test_all_builtin_plugins_are_idempotent():
         active_airport="San Martin",
         nearby_airports=("San Martin", "Reid-Hillview"),
         active_runways=("14", "32"),
+        active_frequencies=("122.7", "118.35", "118.6"),
         callsign="N532SL",
         nearby_callsigns=("N532SL", "N6539H", "N3151E"),
     )
@@ -302,3 +306,67 @@ def test_adsb_callsign_cleanup_rules_and_guards():
     assert pp.run_postprocess("532 Sierra leva.", context=ownship_ctx) == "532 Sierra Lima."
     eval_ctx = PostProcessContext(mode="eval", nearby_callsigns=("N532SL",))
     assert pp.run_postprocess("532 Sierra leva.", context=eval_ctx) == "532 sierra leva."
+
+
+def test_tier1_phrase_cleanup_and_callsign_extra_rules():
+    # Preposition & pattern-entry rules (AtcPhraseCleanupPlugin)
+    e16_ctx = PostProcessContext(
+        mode="display",
+        active_runways=("14", "32"),
+        nearby_callsigns=("N532SL", "N384ME"),
+    )
+    assert pp.run_postprocess(
+        "downwind 4 runway 14.", context=e16_ctx
+    ) == "Downwind for Runway 14."
+    assert pp.run_postprocess(
+        "entering 324 high speed test.", context=e16_ctx
+    ) == "Entering 32 for high speed test."
+    assert pp.run_postprocess(
+        "maneuvering to enter 245, for left traffic.", context=e16_ctx
+    ) == "Maneuvering to enter the 45, for left traffic."
+    assert pp.run_postprocess(
+        "cleared 2 land, over 2 ground.", context=e16_ctx
+    ) == "Cleared to land, over to ground."
+    assert pp.run_postprocess(
+        "test 2 alpha lima traffic.", context=e16_ctx
+    ) == "Cessna 2 Alpha Lima traffic."
+
+    # R3_lead & R6_cessna7 (AdsbCallsignCleanupPlugin)
+    assert pp.run_postprocess(
+        "cleared to fly 32, Sierra Lima.", context=e16_ctx
+    ) == "Cleared to 532 Sierra Lima."
+    assert pp.run_postprocess(
+        "74 Mike Echo Runway 31 cleared to land.", context=e16_ctx
+    ) == "Cessna 4 Mike Echo Runway 31 cleared to land."
+    # If an active tail literally starts with 74, R6_cessna7 must NOT strip the 7.
+    active_74_ctx = PostProcessContext(mode="display", nearby_callsigns=("N74ME", "N384ME"))
+    assert pp.run_postprocess(
+        "74 Mike Echo Runway 31 cleared to land.", context=active_74_ctx
+    ) == "74 Mike Echo Runway 31 cleared to land."
+
+    # extract_high_confidence_n_tails ignores ATIS "information November" & short abbrevs.
+    tails = pp.extract_high_confidence_n_tails(
+        "San Martin traffic Cessna 6539 Hotel, with information November 1234, "
+        "Cessna 22 Papa, experimental 532 Sierra Lima."
+    )
+    assert tails == ("N6539H", "N532SL")
+
+
+def test_frequency_validator_plugin():
+    kpao_ctx = PostProcessContext(
+        mode="display",
+        active_frequencies=("118.6", "125.0", "120.6", "118.275"),
+    )
+    assert pp.run_postprocess("contact tower 18.6.", context=kpao_ctx) == "Contact tower 118.6."
+    assert pp.run_postprocess("contact tower eighteen six.", context=kpao_ctx) == "Contact tower 118.6."
+    assert pp.run_postprocess("contact tower 186.", context=kpao_ctx) == "Contact tower 118.6."
+    assert pp.run_postprocess("contact tower 118.5.", context=kpao_ctx) == "Contact tower 118.6."
+    # Preserves intermediate connector words ("on"/"is").
+    assert pp.run_postprocess("atis on 118.270.", context=kpao_ctx) == "ATIS on 118.275."
+
+    # Negative guards: callsigns, non-frequency digits, ambiguous ties, empty context.
+    assert pp.run_postprocess("contact tower 20 Lima.", context=kpao_ctx) == "Contact tower 20 Lima."
+    assert pp.run_postprocess("tower 14452.", context=kpao_ctx) == "Tower 14452."
+    tied_ctx = PostProcessContext(mode="display", active_frequencies=("118.4", "118.6"))
+    assert pp.run_postprocess("contact tower 118.5.", context=tied_ctx) == "Contact tower 118.5."
+    assert pp.run_postprocess("contact tower 18.6.", mode="display") == "Contact tower 18.6."

@@ -9,6 +9,7 @@ from ..base import BasePostProcessor, PostProcessContext, Stage
 __all__ = [
     "AdsbCallsignCleanupPlugin",
     "PLUGINS",
+    "extract_high_confidence_n_tails",
     "nato_similarity",
     "parse_faa_n_tail",
 ]
@@ -174,12 +175,22 @@ _VOWELS = frozenset({"a", "e", "i", "o", "u", "y"})
 _NATO_PAT = "|".join(sorted((re.escape(k) for k in _NATO_WORD_TO_LETTER), key=len, reverse=True))
 _PREFIX_PAT = "|".join(sorted(_PREFIX_CUES, key=len, reverse=True))
 _GARBLED_DIGIT_PAT = "|".join(sorted(_GARBLED_DIGIT_MAP, key=len, reverse=True))
+_LEAD_GARBLED_DIGIT_MAP: dict[str, tuple[str, ...]] = {
+    **_GARBLED_DIGIT_MAP,
+    "fly": ("5",),
+}
+_LEAD_GARBLED_PAT = "|".join(sorted(_LEAD_GARBLED_DIGIT_MAP, key=len, reverse=True))
 _SINGLE_DIGIT_PAT = r"(?:[0-9]|" + "|".join(sorted(_HOMOPHONE_SINGLE_DIGIT, key=len, reverse=True)) + r")"
 
 _NON_ALPHA_RE = re.compile(r"[^a-z]")
 _PREV_WORD_RE = re.compile(r"([a-z]+)$", re.IGNORECASE)
+_STRONG_PREFIX_SET = frozenset(_PREFIX_CUES)
 _R4A_RE = re.compile(rf"\b(\d+)\s*,?\s*({_NATO_PAT})(?:\s+({_NATO_PAT}))?\b", re.IGNORECASE)
 _R4B_RE = re.compile(r"\b(november)\s+(\d{6,})\b", re.IGNORECASE)
+_R3_LEAD_RE = re.compile(
+    rf"\b({_LEAD_GARBLED_PAT})\s+(\d{{1,3}})\s*,?\s*({_NATO_PAT})(?:\s+({_NATO_PAT}))?\b",
+    re.IGNORECASE,
+)
 _R3_RE = re.compile(
     rf"\b(\d{{1,4}})\s+({_GARBLED_DIGIT_PAT})\s+({_NATO_PAT})(?:\s+({_NATO_PAT}))?\b",
     re.IGNORECASE,
@@ -192,12 +203,29 @@ _R2B_RE = re.compile(
     rf"(?:\b({_PREFIX_PAT})\s+)?\b({_SINGLE_DIGIT_PAT})\s+({_NATO_PAT})\s+([a-z-]+)\b",
     re.IGNORECASE,
 )
+_R6_CESSNA7_RE = re.compile(
+    rf"\b7(\d)\s+({_NATO_PAT})\s+({_NATO_PAT})\b",
+    re.IGNORECASE,
+)
 _R5_RE = re.compile(
     rf"(?:\b({_PREFIX_PAT})\s+)?\b(\d{{3,5}})\s*,?\s*({_NATO_PAT})(?:\s+({_NATO_PAT}))?\b",
     re.IGNORECASE,
 )
 _R1_RE = re.compile(
     rf"\b(\d{{1,5}})\s+({_NATO_PAT})(?:\s+({_NATO_PAT}))?\b",
+    re.IGNORECASE,
+)
+_EXTRACT_PREFIX_FULL_RE = re.compile(
+    rf"\b({_PREFIX_PAT})\s+(\d{{2,4}})\s+({_NATO_PAT})(?:\s+({_NATO_PAT}))?\b",
+    re.IGNORECASE,
+)
+_EXTRACT_DIGIT_ONLY_RE = re.compile(
+    rf"\b(november|cessna|skyhawk|cherokee|piper|cirrus|bonanza|mooney|experimental|sling)"
+    rf"\s+(\d{{4,5}})\b(?!\s*(?:{_NATO_PAT})\b)",
+    re.IGNORECASE,
+)
+_EXTRACT_BARE_3D_2L_RE = re.compile(
+    rf"\b(\d{{3}})\s+({_NATO_PAT})\s+({_NATO_PAT})\b",
     re.IGNORECASE,
 )
 
@@ -316,6 +344,43 @@ def _has_valid_prefix(text: str, start_idx: int, prefix_word: str | None) -> boo
     return True
 
 
+def extract_high_confidence_n_tails(text: str) -> tuple[str, ...]:
+    """Extract valid FAA US N-numbers mentioned cleanly in ``text``."""
+    if not text:
+        return ()
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _add(cand: str) -> None:
+        parsed = parse_faa_n_tail(cand)
+        if parsed and parsed[0] not in seen:
+            seen.add(parsed[0])
+            found.append(parsed[0])
+
+    for m in _EXTRACT_PREFIX_FULL_RE.finditer(text):
+        pref, d = m.group(1), m.group(2)
+        if not _has_valid_prefix(text, m.start(), pref):
+            continue
+        l1 = _NATO_WORD_TO_LETTER[m.group(3).lower()]
+        l2 = _NATO_WORD_TO_LETTER[m.group(4).lower()] if m.group(4) else ""
+        letters = l1 + l2
+        if len(d) + len(letters) >= 4:
+            _add(f"N{d}{letters}")
+
+    for m in _EXTRACT_DIGIT_ONLY_RE.finditer(text):
+        pref, d = m.group(1), m.group(2)
+        if not _has_valid_prefix(text, m.start(), pref):
+            continue
+        _add(f"N{d}")
+
+    for m in _EXTRACT_BARE_3D_2L_RE.finditer(text):
+        d = m.group(1)
+        letters = _NATO_WORD_TO_LETTER[m.group(2).lower()] + _NATO_WORD_TO_LETTER[m.group(3).lower()]
+        _add(f"N{d}{letters}")
+
+    return tuple(found)
+
+
 class AdsbCallsignCleanupPlugin(BasePostProcessor):
     """Repair garbled aircraft callsigns using ownship & nearby ADS-B N-numbers."""
 
@@ -403,6 +468,25 @@ class AdsbCallsignCleanupPlugin(BasePostProcessor):
 
         cur = _R4B_RE.sub(_repl_r4b, cur)
 
+        # R3_lead: Leading garbled digit word + digits + NATO letters ("fly 32 sierra lima" -> "532 sierra lima").
+        def _repl_r3_lead(m: re.Match[str]) -> str:
+            mapped_digits = _LEAD_GARBLED_DIGIT_MAP.get(m.group(1).lower(), ())
+            d_rest = m.group(2)
+            l1 = _NATO_WORD_TO_LETTER[m.group(3).lower()]
+            l2 = _NATO_WORD_TO_LETTER[m.group(4).lower()] if m.group(4) else ""
+            letters = l1 + l2
+            cands = [
+                fd
+                for d_ins in mapped_digits
+                for _cs, fd, lt, _ab, _two in tails
+                if lt == letters and len(fd) >= 3 and fd == (d_ins + d_rest)
+            ]
+            if len(cands) == 1:
+                return f"{cands[0]} {' '.join(_NATO_BY_LETTER[c] for c in letters)}"
+            return m.group(0)
+
+        cur = _R3_LEAD_RE.sub(_repl_r3_lead, cur)
+
         # R3: Garbled digit token inside tail (e.g., "653 ine hotel" -> "6539 hotel").
         def _repl_r3(m: re.Match[str]) -> str:
             d_pref = m.group(1)
@@ -484,6 +568,30 @@ class AdsbCallsignCleanupPlugin(BasePostProcessor):
             return f"{prefix_out}{digit} {_NATO_BY_LETTER[l1]} {exp_nato2}"
 
         cur = _R2B_RE.sub(_repl_r2b, cur)
+
+        # R6_cessna7: Spurious leading "7" (from misheard "Cessna") before "<d> <NATO1> <NATO2>".
+        def _repl_r6_cessna7(m: re.Match[str]) -> str:
+            d = m.group(1)
+            l1 = _NATO_WORD_TO_LETTER[m.group(2).lower()]
+            l2 = _NATO_WORD_TO_LETTER[m.group(3).lower()]
+            letters = l1 + l2
+            before = cur[: m.start()].rstrip(" ,.;:")
+            prev_m = _PREV_WORD_RE.search(before)
+            if prev_m and prev_m.group(1).lower() in _STRONG_PREFIX_SET:
+                return m.group(0)
+            seven_d = f"7{d}"
+            for _cs, fd, lt, ab_d, two_d in tails:
+                if lt == letters and (seven_d in (fd, ab_d) or two_d == seven_d):
+                    return m.group(0)
+            cands = [
+                fd for _cs, fd, lt, ab_d, _two in tails
+                if lt == letters and ab_d == d
+            ]
+            if len(cands) != 1:
+                return m.group(0)
+            return f"cessna {d} {_NATO_BY_LETTER[l1]} {_NATO_BY_LETTER[l2]}"
+
+        cur = _R6_CESSNA7_RE.sub(_repl_r6_cessna7, cur)
 
         # R5: Anchored 1-digit near-miss repair (digits length >= 3).
         def _repl_r5(m: re.Match[str]) -> str:

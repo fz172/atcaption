@@ -243,8 +243,32 @@ def test_stack_carries_active_airport_and_runways_context(tmp_path):
         airlines_file=airlines,
         index_file=index,
         runways_file=runways,
+        frequencies_file=tmp_path / "missing_frequencies.csv",
     )
     s = mgr.update(location=Location(lat=37.0, lon=-122.0, ident="KAAA"), radius_nm=30)
     assert s.active_airport == "Test Alpha"
     assert "Test Alpha" in s.overlay_airports
     assert s.active_runways == ("14", "32")
+    assert s.active_frequencies == ()
+
+
+def test_stack_carries_active_frequencies_context(tmp_path):
+    index = tmp_path / "airport_coords.csv"
+    index.write_text(INDEX_CSV)
+    freqs = tmp_path / "airport_frequencies.csv"
+    freqs.write_text("ident,frequencies\nKAAA,118.6|125.0\n")
+    atc = tmp_path / "atc.txt"
+    atc.write_text("roger\n")
+    airlines = tmp_path / "airlines.txt"
+    airlines.write_text("Cessna 172\n")
+
+    mgr = HotwordStackManager(
+        atc_file=atc,
+        airlines_file=airlines,
+        index_file=index,
+        runways_file=tmp_path / "missing_runways.csv",
+        frequencies_file=freqs,
+    )
+    s = mgr.update(location=Location(lat=37.0, lon=-122.0, ident="KAAA"), radius_nm=30)
+    assert s.active_frequencies == ("118.6", "125.0")
+    assert s.active_runways == ()

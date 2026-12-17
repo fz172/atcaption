@@ -97,6 +97,21 @@ def load_runways_index(path: Path | str) -> dict[str, tuple[str, ...]]:
     return out
 
 
+def load_frequencies_index(path: Path | str) -> dict[str, tuple[str, ...]]:
+    """Load an optional ``ident,frequencies`` CSV index (returns {} if absent)."""
+    p = Path(path)
+    if not p.is_file():
+        return {}
+    out: dict[str, tuple[str, ...]] = {}
+    with open(p, newline="", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            ident = (row.get("ident") or "").strip().upper()
+            freqs = _parse_runways_cell(row.get("frequencies"))
+            if ident and freqs:
+                out[ident] = freqs
+    return out
+
+
 def load_airport_index(path: Path | str = DEFAULT_INDEX_PATH) -> list[AirportRecord]:
     """Load the airport coordinate index CSV into memory."""
     path = Path(path)

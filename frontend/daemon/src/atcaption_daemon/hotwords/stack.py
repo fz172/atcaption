@@ -58,6 +58,7 @@ ATC_HOTWORDS_FILE = overlay_mod.ATC_HOTWORDS_FILE
 AIRLINES_HOTWORDS_FILE = overlay_mod.AIRLINES_HOTWORDS_FILE
 AIRPORT_INDEX_FILE = overlay_mod.AIRPORT_INDEX_FILE
 AIRPORT_RUNWAYS_FILE = overlay_mod.CONFIG_DIR / "airport_runways.csv"
+AIRPORT_FREQUENCIES_FILE = overlay_mod.CONFIG_DIR / "airport_frequencies.csv"
 
 _LOG = logging.getLogger("atcaption_daemon.hotwords.stack")
 
@@ -111,6 +112,7 @@ class HotwordStack:
     active_airport: str | None = None
     overlay_airports: tuple[str, ...] = ()
     active_runways: tuple[str, ...] = ()
+    active_frequencies: tuple[str, ...] = ()
 
     def __bool__(self) -> bool:
         return bool(self.hotwords)
@@ -181,6 +183,7 @@ class HotwordStackManager:
         airlines_file: Path = AIRLINES_HOTWORDS_FILE,
         index_file: Path = AIRPORT_INDEX_FILE,
         runways_file: Path | None = AIRPORT_RUNWAYS_FILE,
+        frequencies_file: Path | None = AIRPORT_FREQUENCIES_FILE,
         boost: float = DEFAULT_BOOST,
         top_k: int = overlay_mod.DEFAULT_TOP_K,
         src_dir: str | None = None,
@@ -194,6 +197,7 @@ class HotwordStackManager:
         self._overlay_records: list = []
         self._by_ident: dict[str, object] = {}
         self._runways_by_ident: dict[str, tuple[str, ...]] = {}
+        self._frequencies_by_ident: dict[str, tuple[str, ...]] = {}
         if load_index:
             if not index_file.is_file():
                 raise FileNotFoundError(
@@ -213,6 +217,9 @@ class HotwordStackManager:
             if runways_file is not None and hasattr(self._mod, "load_runways_index"):
                 for k, v in self._mod.load_runways_index(runways_file).items():
                     self._runways_by_ident.setdefault(k, v)
+            if frequencies_file is not None and hasattr(self._mod, "load_frequencies_index"):
+                for k, v in self._mod.load_frequencies_index(frequencies_file).items():
+                    self._frequencies_by_ident.setdefault(k, v)
         self._boost = float(boost)
         self._top_k = int(top_k)
 
@@ -290,6 +297,7 @@ class HotwordStackManager:
         overlay_airports: tuple[str, ...] = ()
         active_airport: str | None = None
         active_runways: tuple[str, ...] = ()
+        active_frequencies: tuple[str, ...] = ()
         if location is not None:
             if self._overlay_records:
                 ov = overlay_mod.generate_overlay(
@@ -309,11 +317,13 @@ class HotwordStackManager:
             if active_rec is not None:
                 active_airport = self._mod.hotword_phrase(active_rec.spoken_name)
                 active_runways = self._lookup_runways(active_rec.ident)
+                active_frequencies = self._lookup_frequencies(active_rec.ident)
             else:
                 if overlay_airports:
                     active_airport = overlay_airports[0]
                 if location.ident:
                     active_runways = self._lookup_runways(location.ident)
+                    active_frequencies = self._lookup_frequencies(location.ident)
                 elif self._overlay_records:
                     nearest = self._mod.find_airports_near(
                         self._overlay_records,
@@ -325,6 +335,7 @@ class HotwordStackManager:
                     )
                     if nearest:
                         active_runways = self._lookup_runways(nearest[0][0].ident)
+                        active_frequencies = self._lookup_frequencies(nearest[0][0].ident)
 
         # Layer 4: ownship callsign (B2 — always present when set).
         if callsign:
@@ -345,6 +356,7 @@ class HotwordStackManager:
             active_airport=active_airport,
             overlay_airports=overlay_airports,
             active_runways=active_runways,
+            active_frequencies=active_frequencies,
         )
 
     def _lookup_runways(self, ident: str) -> tuple[str, ...]:
@@ -352,4 +364,11 @@ class HotwordStackManager:
             rws = self._runways_by_ident.get(cand)
             if rws:
                 return rws
+        return ()
+
+    def _lookup_frequencies(self, ident: str) -> tuple[str, ...]:
+        for cand in overlay_mod.ident_candidates(ident):
+            freqs = self._frequencies_by_ident.get(cand)
+            if freqs:
+                return freqs
         return ()

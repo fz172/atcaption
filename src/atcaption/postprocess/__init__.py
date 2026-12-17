@@ -13,6 +13,7 @@ from .base import (
     Stage,
 )
 from .plugins import load_builtin_plugins
+from .plugins.adsb_callsign import extract_high_confidence_n_tails
 
 __all__ = [
     "Stage",
@@ -28,6 +29,7 @@ __all__ = [
     "list_plugins",
     "default_pipeline",
     "run_postprocess",
+    "extract_high_confidence_n_tails",
 ]
 
 DEFAULT_REGISTRY = PluginRegistry()
@@ -87,6 +89,7 @@ def run_postprocess(
             active_airport=context.active_airport,
             nearby_airports=context.nearby_airports,
             active_runways=context.active_runways,
+            active_frequencies=context.active_frequencies,
             callsign=context.callsign,
             nearby_callsigns=context.nearby_callsigns,
             duration_sec=context.duration_sec,
