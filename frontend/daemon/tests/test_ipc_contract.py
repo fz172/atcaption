@@ -265,3 +265,28 @@ def test_status_and_state_queue_fields_roundtrip_and_validate():
     ):
         with pytest.raises(ContractError):
             decode_line(json.dumps(bad))
+
+
+def test_state_gdl90_fields_roundtrip_and_validate():
+    sn = decode_line(
+        encode_frame(
+            State(
+                rx="listening",
+                version="v",
+                settings={},
+                messages=[],
+                gdl90_available=True,
+                gdl90_traffic_count=7,
+            )
+        )
+    )
+    assert isinstance(sn, State)
+    assert sn.gdl90_available is True
+    assert sn.gdl90_traffic_count == 7
+
+    for bad in (
+        {"v": 1, "type": "state", "rx": "listening", "version": "v", "settings": {}, "messages": [], "gdl90_available": 1},
+        {"v": 1, "type": "state", "rx": "listening", "version": "v", "settings": {}, "messages": [], "gdl90_traffic_count": -1},
+    ):
+        with pytest.raises(ContractError):
+            decode_line(json.dumps(bad))

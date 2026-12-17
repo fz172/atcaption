@@ -277,5 +277,23 @@ void main() {
         expect(() => decodeFrame(jsonEncode(bad)), throwsA(isA<ContractError>()));
       }
     });
+
+    test('state gdl90 telemetry roundtrip and validation', () {
+      final decoded = decodeFrame(encodeFrame(StateSnapshot(
+        rx: 'listening',
+        version: 'v',
+        gdl90Available: true,
+        gdl90TrafficCount: 5,
+      ))) as StateSnapshot;
+      expect(decoded.gdl90Available, isTrue);
+      expect(decoded.gdl90TrafficCount, 5);
+
+      for (final bad in <Map<String, dynamic>>[
+        {'v': contractVersion, 'type': 'state', 'rx': 'listening', 'version': 'v', 'settings': {}, 'messages': [], 'gdl90_available': 1},
+        {'v': contractVersion, 'type': 'state', 'rx': 'listening', 'version': 'v', 'settings': {}, 'messages': [], 'gdl90_traffic_count': -1},
+      ]) {
+        expect(() => decodeFrame(jsonEncode(bad)), throwsA(isA<ContractError>()));
+      }
+    });
   });
 }

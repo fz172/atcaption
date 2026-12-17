@@ -560,6 +560,14 @@ class _CockpitSettingsSheetState extends State<_CockpitSettingsSheet> {
             ),
             const SizedBox(height: 8),
             _DiagKeyValue(
+              label: 'GDL 90 (Stratux)',
+              value: c.gdl90Available ? 'OK (${c.gdl90TrafficCount} nearby)' : 'OFFLINE',
+              valueColor:
+                  c.gdl90Available ? CockpitTokens.liveGreen : CockpitTokens.textMuted,
+              valueKey: const Key('diag_gdl90_status'),
+            ),
+            const SizedBox(height: 8),
+            _DiagKeyValue(
               label: 'Location Source',
               value: (s.locationSource ?? 'none').toUpperCase(),
               valueKey: const Key('diag_location_source'),

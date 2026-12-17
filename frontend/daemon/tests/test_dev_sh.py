@@ -62,6 +62,9 @@ def test_help_exits_zero():
         and "--wav" in r.stdout
         and "--skip-doctor" in r.stdout
         and "--no-audio" in r.stdout
+        and "--adsb" in r.stdout
+        and "--adsb-start-utc" in r.stdout
+        and "--gdl90-addr" in r.stdout
     )
 
 
@@ -78,8 +81,20 @@ def test_missing_wav_fails_fast_without_stack():
     assert "not found" in r.stderr
 
 
+def test_missing_adsb_and_zero_pacing_fail_fast(tmp_path: Path):
+    r_missing = _run(["--adsb", "/nonexistent/adsb.json", "--no-ui", "--skip-doctor"])
+    assert r_missing.returncode == 2
+    assert "ADS-B trace not found" in r_missing.stderr
+
+    adsb_file = tmp_path / "adsb.json"
+    adsb_file.write_text('{"center":{"lat":37.0,"lon":-121.0},"utc_start":"2026-12-14T19:00:00Z","aircraft":[]}')
+    r_pace0 = _run(["--adsb", str(adsb_file), "--pacing", "0", "--no-ui", "--skip-doctor"])
+    assert r_pace0.returncode == 2
+    assert "--adsb requires --pacing > 0" in r_pace0.stderr
+
+
 def test_missing_flag_value_exits_2():
-    for flag in ("--wav", "--pacing", "--socket", "--device"):
+    for flag in ("--wav", "--pacing", "--adsb", "--adsb-start-utc", "--gdl90-addr", "--socket", "--device"):
         r = _run([flag])
         assert r.returncode == 2
         assert "needs a value" in r.stderr

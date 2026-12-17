@@ -383,6 +383,7 @@ def run_harness(
         emit=emit,
         logger=log,
         logs_dir=Path(logs_tmp.name),
+        gdl90_addr="off",
         latency=latency_col,
     )
     ipc: IpcServer | None = None

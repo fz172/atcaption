@@ -65,6 +65,13 @@ from typing import Any, Callable, Protocol, Sequence
 from atcaption_daemon import shared
 from atcaption_daemon.audio.gate import EnergyGate, UtteranceSegment
 from atcaption_daemon.diaglog import DiagnosticRecorder, default_logs_dir, settings_snapshot_hash
+from atcaption_daemon.gdl90 import (
+    DEFAULT_GDL90_STALE_SEC,
+    DEFAULT_TRAFFIC_RADIUS_NM,
+    DEFAULT_TRAFFIC_TTL_SEC,
+    Gdl90Source,
+    parse_gdl90_addr,
+)
 from atcaption_daemon.gps import GPS_STALE_SEC, GpsFix, GpsSource, overlay_rebuild_needed
 from atcaption_daemon.hotwords.stack import HotwordStackManager, Location, sanitize_callsign
 from atcaption_daemon.ipc.contract import (
@@ -246,6 +253,11 @@ class DaemonRuntime:
         logs_dir: Path | None = None,
         gps: GpsSource | None = None,
         gps_device: str | None = None,
+        gdl90: Gdl90Source | None = None,
+        gdl90_addr: str | None = None,
+        gdl90_traffic_ttl: float = DEFAULT_TRAFFIC_TTL_SEC,
+        gdl90_radius_nm: float = DEFAULT_TRAFFIC_RADIUS_NM,
+        gdl90_stale_sec: float = DEFAULT_GDL90_STALE_SEC,
         latency: LatencyCollector | None = None,
         logger: logging.Logger | None = None,
     ) -> None:
@@ -261,6 +273,11 @@ class DaemonRuntime:
         self._logs_dir_override = logs_dir
         self._gps = gps  # injected (tests/dev); else built from settings in start()
         self._gps_device_override = gps_device
+        self._gdl90 = gdl90  # injected (tests/dev); else built from settings in start()
+        self._gdl90_addr_override = gdl90_addr
+        self._gdl90_traffic_ttl = float(gdl90_traffic_ttl)
+        self._gdl90_radius_nm = float(gdl90_radius_nm)
+        self._gdl90_stale_sec = float(gdl90_stale_sec)
 
         self._gate = EnergyGate(threshold=DEFAULT_SQUELCH, **(gate_kwargs or {}))
         self._queue_capacity = max(1, queue_maxsize)
@@ -302,6 +319,12 @@ class DaemonRuntime:
         # a lost right after a gained must still report — flapping is capped
         # per edge, not across edges)
         self._overlay_pos: tuple[float, float] | None = None  # last build position
+
+        # -- P4.5 GDL 90 UDP listener + live traffic state -----------------------
+        self._gdl90_lock = threading.Lock()
+        self._gdl90_available = False
+        self._last_gdl90_broadcast_count = -1
+        self._last_gdl90_broadcast_at = 0.0
 
         # -- P4.12 rolling session callsign memory (fallback when ADS-B offline) ---
         self._session_callsigns = SessionCallsignMemory()
@@ -362,8 +385,9 @@ class DaemonRuntime:
         if self._settings.logging_enabled:
             self._set_logging_enabled(True)
 
-        # §8/Q3: GPS is optional — no device configured means no GPS code runs.
+        # §8/Q3: GPS & GDL 90 are optional — unavailable hardware degrades gracefully.
         self._start_gps()
+        self._start_gdl90()
 
         # §5/§9: device-level diagnostics (clipping, overruns, restarts) fan
         # out through the runtime → UI event + event log.
@@ -404,6 +428,11 @@ class DaemonRuntime:
                 self._gps.close()
             except Exception:  # noqa: BLE001 — shutdown must proceed
                 self._log.exception("gps.close raised")
+        if self._gdl90 is not None:
+            try:
+                self._gdl90.close()
+            except Exception:  # noqa: BLE001 — shutdown must proceed
+                self._log.exception("gdl90.close raised")
         try:
             self._source.close()
         except Exception:  # noqa: BLE001 — shutdown must proceed
@@ -602,6 +631,9 @@ class DaemonRuntime:
             rx = self._rx
             depth = min(self._queue_capacity, self._queue.qsize())
             dropped = self._dropped_count
+        with self._gdl90_lock:
+            gdl90_avail = self._gdl90_available
+        traffic_count = self._current_gdl90_traffic_count() if gdl90_avail else 0
         return State(
             rx=rx,
             version=self._version,
@@ -610,7 +642,12 @@ class DaemonRuntime:
             queue_depth=depth,
             queue_capacity=self._queue_capacity,
             queue_dropped=dropped,
+            gdl90_available=gdl90_avail,
+            gdl90_traffic_count=traffic_count,
         )
+
+    def _broadcast_state_snapshot(self) -> None:
+        self._emit_event(self.build_state())
 
     def _settings_wire(self, s: Settings) -> dict[str, Any]:
         """Settings → the ``state.settings`` shape of the contract sample (§10).
@@ -898,7 +935,7 @@ class DaemonRuntime:
             active_runways=getattr(stack, "active_runways", ()),
             active_frequencies=getattr(stack, "active_frequencies", ()),
             callsign=callsign or None,
-            nearby_callsigns=self._session_callsigns.active_tails(),
+            nearby_callsigns=self._active_nearby_callsigns(),
             duration_sec=duration,
         )
         proc = process_final(result.text, duration_sec=duration, context=ctx)
@@ -1076,6 +1113,157 @@ class DaemonRuntime:
                 )
             )
 
+    def _active_nearby_callsigns(self) -> tuple[str, ...]:
+        """Merge live GDL 90 traffic callsigns with recent session callsigns."""
+        gdl90_tails: tuple[str, ...] = ()
+        if self._gdl90 is not None:
+            with self._gdl90_lock:
+                avail = self._gdl90_available
+            if avail:
+                gdl90_tails = self._gdl90.active_callsigns(
+                    ownship_pos=self._effective_ownship_pos(),
+                    ownship_callsign=self._settings.callsign or None,
+                )
+        session_tails = self._session_callsigns.active_tails()
+        if not gdl90_tails:
+            return session_tails
+        if not session_tails:
+            return gdl90_tails
+        seen = set(gdl90_tails)
+        merged = list(gdl90_tails)
+        for t in session_tails:
+            if t not in seen:
+                seen.add(t)
+                merged.append(t)
+        return tuple(merged)
+
+    def _effective_ownship_pos(self) -> tuple[float, float] | None:
+        with self._gps_lock:
+            fix = self._gps_fix
+        if fix is not None and fix.valid:
+            return (fix.lat, fix.lon)
+        loc = self._location_from_settings()
+        if loc is not None:
+            return (loc.lat, loc.lon)
+        if self._gdl90 is not None:
+            return self._gdl90.ownship_pos
+        return None
+
+    def _current_gdl90_traffic_count(self) -> int:
+        if self._gdl90 is None:
+            return 0
+        with self._gdl90_lock:
+            if not self._gdl90_available:
+                return 0
+        return len(
+            self._gdl90.active_callsigns(
+                ownship_pos=self._effective_ownship_pos(),
+                ownship_callsign=self._settings.callsign or None,
+            )
+        )
+
+    def _start_gdl90(self) -> None:
+        if self._gdl90 is not None:
+            self._gdl90.set_callbacks(
+                on_fix=self._on_gps_fix,
+                on_status=self._on_gdl90_status,
+                on_traffic=self._on_gdl90_traffic,
+            )
+            try:
+                self._gdl90.start()
+            except Exception as exc:  # noqa: BLE001 — P4.5 fail-open
+                self._emit_event(
+                    Diagnostics(level="warn", msg=f"GDL 90 failed to start ({exc}); continuing without GDL 90")
+                )
+            return
+
+        if self._gdl90_addr_override is not None:
+            try:
+                parsed = parse_gdl90_addr(self._gdl90_addr_override)
+            except ValueError as exc:
+                self._emit_event(
+                    Diagnostics(level="warn", msg=f"invalid GDL 90 address ({exc}); GDL 90 disabled")
+                )
+                return
+            if parsed is None:
+                return
+            host, port = parsed
+        else:
+            if not self._settings.gdl90_enabled:
+                return
+            host = self._settings.gdl90_host
+            port = self._settings.gdl90_port
+
+        try:
+            self._gdl90 = Gdl90Source(
+                host=host,
+                port=port,
+                ttl_sec=self._gdl90_traffic_ttl,
+                max_radius_nm=self._gdl90_radius_nm,
+                stale_sec=self._gdl90_stale_sec,
+                on_fix=self._on_gps_fix,
+                on_status=self._on_gdl90_status,
+                on_traffic=self._on_gdl90_traffic,
+                logger=self._log,
+            )
+            self._gdl90.start()
+            self._emit_event(
+                Diagnostics(level="info", msg=f"GDL 90 listening on udp://{host}:{port} (§8)")
+            )
+        except Exception as exc:  # noqa: BLE001 — P4.5 fail-open
+            self._gdl90 = None
+            self._emit_event(
+                Diagnostics(
+                    level="warn",
+                    msg=f"GDL 90 unavailable ({exc}); continuing without Stratux feed",
+                )
+            )
+
+    def _on_gdl90_status(self, status: str) -> None:
+        if status == "active":
+            with self._gdl90_lock:
+                was = self._gdl90_available
+                self._gdl90_available = True
+            if not was:
+                self._emit_event(Diagnostics(level="info", msg="GDL 90 feed active"))
+                self._broadcast_state_snapshot()
+        elif status == "stale":
+            with self._gdl90_lock:
+                was = self._gdl90_available
+                self._gdl90_available = False
+                self._last_gdl90_broadcast_count = 0
+            if self._gps is None:
+                with self._gps_lock:
+                    if self._gps_had_valid:
+                        self._gps_stale = True
+            if was:
+                self._emit_event(
+                    Diagnostics(
+                        level="warn",
+                        msg=(
+                            f"GDL 90 feed silent >{self._gdl90_stale_sec:g}s; "
+                            "traffic & GDL 90 GPS offline"
+                        ),
+                    )
+                )
+                self._broadcast_state_snapshot()
+
+    def _on_gdl90_traffic(self) -> None:
+        cnt = self._current_gdl90_traffic_count()
+        now = time.monotonic()
+        with self._gdl90_lock:
+            if not self._gdl90_available:
+                return
+            prev = self._last_gdl90_broadcast_count
+            if cnt == prev:
+                return
+            edge = (prev <= 0 < cnt) or (cnt == 0 < prev)
+            if not edge and (now - self._last_gdl90_broadcast_at) < 2.0:
+                return
+            self._last_gdl90_broadcast_count = cnt
+            self._last_gdl90_broadcast_at = now
+        self._broadcast_state_snapshot()
+
     def _on_gps_fix(self, fix: GpsFix) -> None:
         """GPS reader-thread callback: validity edges + the churn rule.
 
@@ -1084,6 +1272,7 @@ class DaemonRuntime:
         fix never updates anything (the overlay holds).
         """
         radius = self._settings.radius_nm
+        was_active = self._gps_fix_active()
         with self._gps_lock:
             gen = self._loc_gen
             self._gps_fix = fix
@@ -1109,6 +1298,7 @@ class DaemonRuntime:
                     self._gps_lost_at = time.monotonic()
                 else:
                     lost = False
+        now_active = fix.valid
 
         if gained:
             self._emit_event(
@@ -1128,6 +1318,8 @@ class DaemonRuntime:
                 )
             )
         if not needed or pos is None:
+            if was_active != now_active:
+                self._broadcast_state_snapshot()
             return
         # Rebuild from the GPS position (atomic swap — in-flight inference is
         # unaffected, §8); GPS reclaims "drives" from any manual override.
@@ -1146,6 +1338,8 @@ class DaemonRuntime:
         if overridden:
             # A manual set_location raced with our stack rebuild; restore it.
             self._apply_settings_to_stack()
+            if was_active != now_active:
+                self._broadcast_state_snapshot()
             return
         self._emit_event(
             Diagnostics(
@@ -1156,9 +1350,11 @@ class DaemonRuntime:
                 ),
             )
         )
+        self._broadcast_state_snapshot()
 
     def _on_gps_status(self, status: str) -> None:
         if status == "stale":
+            was_active = self._gps_fix_active()
             with self._gps_lock:
                 had = self._gps_had_valid
                 fresh_edge = not self._gps_stale
@@ -1173,9 +1369,14 @@ class DaemonRuntime:
                         ),
                     )
                 )
+            if was_active or (had and fresh_edge):
+                self._broadcast_state_snapshot()
         elif status == "active":
             with self._gps_lock:
+                was_stale = self._gps_stale
                 self._gps_stale = False
+            if was_stale and self._gps_fix_active():
+                self._broadcast_state_snapshot()
 
     def _gps_fix_active(self) -> bool:
         """A valid fix that is neither stale nor aged out (for state/reporting)."""

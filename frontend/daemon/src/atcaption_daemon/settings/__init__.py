@@ -40,6 +40,9 @@ DEFAULT_RADIUS_NM = 50.0
 DEFAULT_SQUELCH = 0.0063  # ≈ -44 dBFS
 DEFAULT_FONT_SIZE = 24
 DEFAULT_LOGGING_ENABLED = True
+DEFAULT_GDL90_ENABLED = True
+DEFAULT_GDL90_HOST = "127.0.0.1"
+DEFAULT_GDL90_PORT = 4000
 
 #: Hotword radius clamp (decided 2026-12-11): 20–100 nm. The shared contract
 #: decoder only range-checks ``> 0``; this store is the authoritative clamp
@@ -74,6 +77,9 @@ class Settings:
     gps_baud: int = 9600
     #: §9 diagnostic-log root; None → platform default (/var/lib/atcaption/logs).
     logs_dir: str | None = None
+    gdl90_enabled: bool = DEFAULT_GDL90_ENABLED
+    gdl90_host: str = DEFAULT_GDL90_HOST
+    gdl90_port: int = DEFAULT_GDL90_PORT
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -89,6 +95,9 @@ class Settings:
             "gps_device": self.gps_device,
             "gps_baud": self.gps_baud,
             "logs_dir": self.logs_dir,
+            "gdl90_enabled": self.gdl90_enabled,
+            "gdl90_host": self.gdl90_host,
+            "gdl90_port": self.gdl90_port,
         }
 
 
@@ -161,6 +170,26 @@ def _sanitize(raw: dict[str, Any]) -> Settings:
         raw_logging if isinstance(raw_logging, bool) else DEFAULT_LOGGING_ENABLED
     )
 
+    raw_gdl90_enabled = raw.get("gdl90_enabled", DEFAULT_GDL90_ENABLED)
+    gdl90_enabled = (
+        raw_gdl90_enabled if isinstance(raw_gdl90_enabled, bool) else DEFAULT_GDL90_ENABLED
+    )
+
+    raw_gdl90_host = raw.get("gdl90_host", DEFAULT_GDL90_HOST)
+    gdl90_host = (
+        raw_gdl90_host.strip()
+        if isinstance(raw_gdl90_host, str) and raw_gdl90_host.strip()
+        else DEFAULT_GDL90_HOST
+    )
+
+    raw_gdl90_port = raw.get("gdl90_port", DEFAULT_GDL90_PORT)
+    try:
+        gdl90_port_i = int(raw_gdl90_port) if not isinstance(raw_gdl90_port, bool) else DEFAULT_GDL90_PORT
+    except (TypeError, ValueError):
+        gdl90_port_i = DEFAULT_GDL90_PORT
+    if not (1 <= gdl90_port_i <= 65535):
+        gdl90_port_i = DEFAULT_GDL90_PORT
+
     return Settings(
         location_ident=_clean_ident(raw.get("location_ident")),
         lat=lat_f,
@@ -174,6 +203,9 @@ def _sanitize(raw: dict[str, Any]) -> Settings:
         gps_device=gps_device,
         gps_baud=gps_baud_i,
         logs_dir=logs_dir,
+        gdl90_enabled=gdl90_enabled,
+        gdl90_host=gdl90_host,
+        gdl90_port=gdl90_port_i,
     )
 
 

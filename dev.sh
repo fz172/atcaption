@@ -35,16 +35,19 @@ session; both shut down together (Ctrl-C, or quit the UI).
 Usage: ./dev.sh [options]
 
 Options:
-  --wav <path>      WAV to replay (default: frontend/fixtures/atc_smoke.wav, 3.7 s / 2.6 s gated)
-  --pacing <x>      replay pace: 1.0 = real time (default), 0 = as fast as possible
-  --socket <path>   IPC socket (default: \$TMPDIR/atcaption-dev/daemon.sock)
-  --device <id>     flutter device id (default: macos)
-  --stay-alive      keep the daemon and socket open after replay finishes (auto-enabled with UI)
-  --loop            repeat WAV replay continuously until stopped
-  --no-audio        mute local audio playback during real-time replay
-  --no-ui           daemon only — headless pipeline iteration/verification
-  --skip-doctor     skip the 'atcaption doctor --quick' preflight
-  -h, --help        show this help
+  --wav <path>             WAV to replay (default: frontend/fixtures/atc_smoke.wav, 3.7 s / 2.6 s gated)
+  --pacing <x>             replay pace: 1.0 = real time (default), 0 = as fast as possible
+  --adsb <path>            ADS-B JSON trace to replay as paced GDL 90 UDP packets (requires --pacing > 0)
+  --adsb-start-utc <iso>   UTC timestamp matching t=0 of WAV playback (default: JSON utc_start)
+  --gdl90-addr <host:port> GDL 90 UDP listen/target address (default: 127.0.0.1:4000)
+  --socket <path>          IPC socket (default: \$TMPDIR/atcaption-dev/daemon.sock)
+  --device <id>            flutter device id (default: macos)
+  --stay-alive             keep the daemon and socket open after replay finishes (auto-enabled with UI)
+  --loop                   repeat WAV replay continuously until stopped
+  --no-audio               mute local audio playback during real-time replay
+  --no-ui                  daemon only — headless pipeline iteration/verification
+  --skip-doctor            skip the 'atcaption doctor --quick' preflight
+  -h, --help               show this help
 
 Local audio plays automatically when pacing is real-time (1.0) unless --no-audio
 is passed. The UI receives the socket path via --dart-define=ATCAPTION_SOCKET=<path>.
@@ -56,6 +59,9 @@ EOF
 WAV="$DEFAULT_WAV"
 WAV_IS_DEFAULT=1
 PACING="1.0"
+ADSB=""
+ADSB_START_UTC=""
+GDL90_ADDR="127.0.0.1:4000"
 DEVICE="macos"
 WITH_UI=1
 STAY_ALIVE=0
@@ -73,17 +79,20 @@ need_val() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --wav)         need_val $# "${2:-}" "$1"; WAV="$2"; WAV_IS_DEFAULT=0; shift 2 ;;
-    --pacing)      need_val $# "${2:-}" "$1"; PACING="$2"; shift 2 ;;
-    --socket)      need_val $# "${2:-}" "$1"; SOCKET="$2"; shift 2 ;;
-    --device)      need_val $# "${2:-}" "$1"; DEVICE="$2"; shift 2 ;;
-    --stay-alive)  STAY_ALIVE=1; shift ;;
-    --loop)        LOOP=1; shift ;;
-    --no-audio)    PLAY_AUDIO=0; shift ;;
-    --no-ui)       WITH_UI=0; shift ;;
-    --skip-doctor) SKIP_DOCTOR=1; shift ;;
-    -h|--help)     usage; exit 0 ;;
-    *)             echo "dev.sh: unknown option '$1' (see --help)" >&2; exit 2 ;;
+    --wav)            need_val $# "${2:-}" "$1"; WAV="$2"; WAV_IS_DEFAULT=0; shift 2 ;;
+    --pacing)         need_val $# "${2:-}" "$1"; PACING="$2"; shift 2 ;;
+    --adsb)           need_val $# "${2:-}" "$1"; ADSB="$2"; shift 2 ;;
+    --adsb-start-utc) need_val $# "${2:-}" "$1"; ADSB_START_UTC="$2"; shift 2 ;;
+    --gdl90-addr)     need_val $# "${2:-}" "$1"; GDL90_ADDR="$2"; shift 2 ;;
+    --socket)         need_val $# "${2:-}" "$1"; SOCKET="$2"; shift 2 ;;
+    --device)         need_val $# "${2:-}" "$1"; DEVICE="$2"; shift 2 ;;
+    --stay-alive)     STAY_ALIVE=1; shift ;;
+    --loop)           LOOP=1; shift ;;
+    --no-audio)       PLAY_AUDIO=0; shift ;;
+    --no-ui)          WITH_UI=0; shift ;;
+    --skip-doctor)    SKIP_DOCTOR=1; shift ;;
+    -h|--help)        usage; exit 0 ;;
+    *)                echo "dev.sh: unknown option '$1' (see --help)" >&2; exit 2 ;;
   esac
 done
 
@@ -112,6 +121,27 @@ if [[ ! -f "$WAV_PATH" ]]; then
   exit 2
 fi
 
+ADSB_PATH=""
+if [[ -n "$ADSB" ]]; then
+  if [[ "$ADSB" = /* ]]; then
+    ADSB_PATH="$ADSB"
+  elif [[ -f "$ORIG_PWD/$ADSB" ]]; then
+    ADSB_PATH="$ORIG_PWD/$ADSB"
+  elif [[ -f "$REPO_ROOT/$ADSB" ]]; then
+    ADSB_PATH="$REPO_ROOT/$ADSB"
+  else
+    ADSB_PATH="$ORIG_PWD/$ADSB"
+  fi
+  if [[ ! -f "$ADSB_PATH" ]]; then
+    echo "dev.sh: ADS-B trace not found: $ADSB_PATH" >&2
+    exit 2
+  fi
+  if awk -v p="$PACING" 'BEGIN { exit !(p !~ /^[0-9]+(\.[0-9]+)?$/ || (p + 0) <= 0) }'; then
+    echo "dev.sh: --adsb requires --pacing > 0 (got --pacing '$PACING')" >&2
+    exit 2
+  fi
+fi
+
 # --- preflight -------------------------------------------------------------------
 if ! command -v uv >/dev/null 2>&1; then
   echo "dev.sh: 'uv' not on PATH — install it first (https://docs.astral.sh/uv/)" >&2
@@ -135,6 +165,11 @@ mkdir -p "$SOCKET_DIR"
 rm -f "$DAEMON_LOG"
 
 DAEMON_ARGS=(--source "file:$WAV_PATH" --pacing "$PACING" --socket "$SOCKET" --logs-dir "$SOCKET_DIR/logs")
+if [[ -n "$ADSB_PATH" ]]; then
+  SCALED_TTL="$(awk -v p="$PACING" 'BEGIN { v = 180.0 / p; if (v < 5.0) v = 5.0; printf "%.2f", v }')"
+  SCALED_STALE="$(awk -v p="$PACING" 'BEGIN { v = 10.0 / p; if (v < 5.0) v = 5.0; printf "%.2f", v }')"
+  DAEMON_ARGS+=(--gdl90-addr "$GDL90_ADDR" --gdl90-traffic-ttl "$SCALED_TTL" --gdl90-stale-sec "$SCALED_STALE")
+fi
 if [[ "$LOOP" == 1 ]]; then
   DAEMON_ARGS+=(--loop)
 elif [[ "$WITH_UI" == 1 || "$STAY_ALIVE" == 1 ]]; then
@@ -143,6 +178,8 @@ fi
 
 OWNED_SOCKET=0
 AUDIO_PID=""
+ADSB_PID=""
+ADSB_LOG="$SOCKET_DIR/adsb_replay.log"
 
 is_realtime_pacing() {
   awk -v p="$1" 'BEGIN { exit !(p ~ /^[0-9]+(\.[0-9]+)?$/ && (p + 0) == 1) }'
@@ -211,6 +248,43 @@ stop_audio_playback() {
   AUDIO_PID=""
 }
 
+start_adsb_replay() {
+  [[ -n "${ADSB_PATH:-}" ]] || return 0
+  rm -f "$ADSB_LOG"
+  local -a REPLAY_ARGS=(
+    --adsb "$ADSB_PATH"
+    --addr "$GDL90_ADDR"
+    --pacing "$PACING"
+  )
+  if [[ -n "$ADSB_START_UTC" ]]; then
+    REPLAY_ARGS+=(--start-utc "$ADSB_START_UTC")
+  fi
+  if [[ "$LOOP" == 1 ]]; then
+    REPLAY_ARGS+=(--loop)
+  fi
+  echo "==> ads-b: replaying '$ADSB_PATH' at pacing ${PACING}x → udp://$GDL90_ADDR"
+  set -m
+  uv run --project "$REPO_ROOT/frontend/daemon" python "$REPO_ROOT/frontend/tools/replay_gdl90.py" "${REPLAY_ARGS[@]}" \
+    >>"$ADSB_LOG" 2>&1 &
+  ADSB_PID=$!
+  set +m
+}
+
+stop_adsb_replay() {
+  if [[ -n "${ADSB_PID:-}" ]] && kill -0 "$ADSB_PID" 2>/dev/null; then
+    echo "==> stopping ADS-B replay (pid $ADSB_PID)"
+    kill -TERM -- "-$ADSB_PID" 2>/dev/null || kill -TERM "$ADSB_PID" 2>/dev/null || true
+    local i=0
+    while kill -0 "$ADSB_PID" 2>/dev/null && [[ $i -lt 10 ]]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    kill -KILL -- "-$ADSB_PID" 2>/dev/null || kill -KILL "$ADSB_PID" 2>/dev/null || true
+    wait "$ADSB_PID" 2>/dev/null || true
+  fi
+  ADSB_PID=""
+}
+
 echo "==> daemon: replay '$WAV_PATH' at pacing ${PACING}x → socket $SOCKET"
 echo "    daemon log: $DAEMON_LOG"
 set -m
@@ -223,6 +297,7 @@ cleanup() {
   rc=$?
   trap - EXIT INT TERM
   stop_audio_playback
+  stop_adsb_replay
   if [[ -n "${DAEMON_PID:-}" ]] && kill -0 "$DAEMON_PID" 2>/dev/null; then
     echo "==> stopping daemon (pid $DAEMON_PID)"
     kill -TERM -- "-$DAEMON_PID" 2>/dev/null || kill -TERM "$DAEMON_PID" 2>/dev/null || true
@@ -259,6 +334,7 @@ done
 OWNED_SOCKET=1
 echo "==> daemon ready: $SOCKET"
 start_audio_playback
+start_adsb_replay
 
 # --- UI (foreground: hot reload needs the TTY) --------------------------------------
 if [[ "$WITH_UI" == 0 ]]; then

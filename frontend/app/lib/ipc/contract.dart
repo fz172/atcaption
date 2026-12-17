@@ -183,6 +183,8 @@ class StateSnapshot implements Event {
     this.queueDepth,
     this.queueCapacity,
     this.queueDropped,
+    this.gdl90Available,
+    this.gdl90TrafficCount,
   });
 
   @override
@@ -194,6 +196,8 @@ class StateSnapshot implements Event {
   final int? queueDepth;
   final int? queueCapacity;
   final int? queueDropped;
+  final bool? gdl90Available;
+  final int? gdl90TrafficCount;
 
   @override
   Map<String, dynamic> toJson() => _envelope(type, {
@@ -204,6 +208,8 @@ class StateSnapshot implements Event {
         'queue_depth': queueDepth,
         'queue_capacity': queueCapacity,
         'queue_dropped': queueDropped,
+        'gdl90_available': gdl90Available,
+        'gdl90_traffic_count': gdl90TrafficCount,
       });
 }
 
@@ -408,6 +414,11 @@ Event _decodeEvent(String t, Map<String, dynamic> d) {
         throw ContractError("state.rx '$rx' not in $rxStates");
       }
       final q = _decodeQueueFields(d, 'state');
+      final gdlAvail = _boolOrNull(d, 'gdl90_available');
+      final gdlTraffic = _intOrNull(d, 'gdl90_traffic_count');
+      if (gdlTraffic != null && gdlTraffic < 0) {
+        throw ContractError('state.gdl90_traffic_count must be >= 0, got $gdlTraffic');
+      }
       return StateSnapshot(
         rx: rx,
         version: _str(d, 'version'),
@@ -416,6 +427,8 @@ Event _decodeEvent(String t, Map<String, dynamic> d) {
         queueDepth: q.$1,
         queueCapacity: q.$2,
         queueDropped: q.$3,
+        gdl90Available: gdlAvail,
+        gdl90TrafficCount: gdlTraffic,
       );
     case 'ack':
       final cmd = _str(d, 'cmd', nonempty: true);
@@ -521,6 +534,11 @@ bool _bool(Map<String, dynamic> d, String name) {
     throw ContractError("field '$name' must be a bool");
   }
   return v;
+}
+
+bool? _boolOrNull(Map<String, dynamic> d, String name) {
+  if (!d.containsKey(name) || d[name] == null) return null;
+  return _bool(d, name);
 }
 
 int _int(Map<String, dynamic> d, String name) {

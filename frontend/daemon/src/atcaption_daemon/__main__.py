@@ -57,6 +57,10 @@ class DaemonConfig:
     logs_dir: Path | None = None  # CLI override of settings.logs_dir (§9)
     stay_alive: bool = False  # keep IPC open after file: source reaches EOF
     loop: bool = False  # repeat file: replay continuously until stopped
+    gdl90_addr: str | None = None
+    gdl90_traffic_ttl: float = 180.0
+    gdl90_radius_nm: float = 20.0
+    gdl90_stale_sec: float = 10.0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -86,6 +90,29 @@ def build_parser() -> argparse.ArgumentParser:
         "--gps-device",
         default=None,
         help="GPS UART for NMEA fixes, e.g. /dev/serial0 (overrides settings.gps_device; §8)",
+    )
+    p.add_argument(
+        "--gdl90-addr",
+        default=None,
+        help="GDL 90 UDP listen address host:port or 'off' (default from settings: 127.0.0.1:4000)",
+    )
+    p.add_argument(
+        "--gdl90-traffic-ttl",
+        type=float,
+        default=180.0,
+        help="GDL 90 traffic expiry TTL in seconds (default 180.0)",
+    )
+    p.add_argument(
+        "--gdl90-radius-nm",
+        type=float,
+        default=20.0,
+        help="GDL 90 nearby traffic filter radius in nm (default 20.0)",
+    )
+    p.add_argument(
+        "--gdl90-stale-sec",
+        type=float,
+        default=10.0,
+        help="GDL 90 UDP silence timeout in seconds (default 10.0)",
     )
     p.add_argument(
         "--logs-dir",
@@ -125,6 +152,13 @@ def resolve_config(args: argparse.Namespace) -> DaemonConfig:
         raise SystemExit(f"--crispasr-bin not found: {args.crispasr_bin}")
     if args.model is not None and not args.model.is_file():
         raise SystemExit(f"--model not found: {args.model}")
+    if args.gdl90_addr is not None:
+        from atcaption_daemon.gdl90 import parse_gdl90_addr
+
+        try:
+            parse_gdl90_addr(args.gdl90_addr)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
     return DaemonConfig(
         source=source,
         pacing=args.pacing,
@@ -138,6 +172,10 @@ def resolve_config(args: argparse.Namespace) -> DaemonConfig:
         logs_dir=args.logs_dir,
         stay_alive=args.stay_alive,
         loop=args.loop,
+        gdl90_addr=args.gdl90_addr,
+        gdl90_traffic_ttl=args.gdl90_traffic_ttl,
+        gdl90_radius_nm=args.gdl90_radius_nm,
+        gdl90_stale_sec=args.gdl90_stale_sec,
     )
 
 
@@ -166,6 +204,8 @@ def report_plan(cfg: DaemonConfig) -> None:
     print(f"  settings     : {cfg.config_path}")
     if cfg.gps_device:
         print(f"  gps device   : {cfg.gps_device} (CLI override)")
+    if cfg.gdl90_addr:
+        print(f"  gdl90 addr   : {cfg.gdl90_addr} (CLI override)")
     if cfg.logs_dir:
         print(f"  logs dir     : {cfg.logs_dir} (CLI override)")
     print(f"  log level    : {cfg.log_level}")
@@ -211,6 +251,10 @@ def run_daemon(cfg: DaemonConfig) -> int:
         on_server_down=stack.on_server_down,
         logs_dir=cfg.logs_dir,
         gps_device=cfg.gps_device,
+        gdl90_addr=cfg.gdl90_addr,
+        gdl90_traffic_ttl=cfg.gdl90_traffic_ttl,
+        gdl90_radius_nm=cfg.gdl90_radius_nm,
+        gdl90_stale_sec=cfg.gdl90_stale_sec,
     )
     ipc = IpcServer(
         cfg.socket_path,

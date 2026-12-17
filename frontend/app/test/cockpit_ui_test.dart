@@ -586,6 +586,91 @@ void main() {
       expect(find.text('GPS UNAVAILABLE'), findsOneWidget);
       expect(find.byKey(const Key('location_setting_row')), findsOneWidget);
     });
+
+    testWidgets('live State push updates GDL 90 Diagnostics and GPS availability while Settings is open',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final backend = FakeBackend(
+        initialSettings: {
+          'location': 'E16',
+          'location_source': 'gps',
+          'gps_available': true,
+          'gps_lat': 37.0817,
+          'gps_lon': -121.5969,
+        },
+      );
+      await tester.pumpWidget(ATCaptionApp(backend: backend));
+      await tester.pumpAndSettle();
+
+      final initialGetStates = backend.sentCommands.whereType<GetState>().length;
+      await tester.tap(find.byKey(const Key('settings_button')));
+      await tester.pumpAndSettle();
+      // Opening Settings triggers a fresh get_state pull.
+      expect(backend.sentCommands.whereType<GetState>().length, greaterThan(initialGetStates));
+
+      // Live push: GDL 90 OK with 3 nearby aircraft.
+      backend.emitEvent(
+        StateSnapshot(
+          rx: 'listening',
+          version: backend.version,
+          settings: Map<String, dynamic>.from(backend.settingsState),
+          messages: const [],
+          gdl90Available: true,
+          gdl90TrafficCount: 3,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('GPS AVAILABLE'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('tab_diagnostics')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('diag_gdl90_status')), findsOneWidget);
+      expect(find.text('OK (3 nearby)'), findsOneWidget);
+
+      // Simulate GDL 90 UDP silence → live pushed State flips Diagnostics to OFFLINE
+      // and Cockpit GPS status to GPS UNAVAILABLE + Manual Airport Code.
+      backend.settingsState['gps_available'] = false;
+      backend.settingsState['location_source'] = 'manual';
+      backend.settingsState.remove('gps_lat');
+      backend.settingsState.remove('gps_lon');
+      backend.emitEvent(
+        StateSnapshot(
+          rx: 'listening',
+          version: backend.version,
+          settings: Map<String, dynamic>.from(backend.settingsState),
+          messages: const [],
+          gdl90Available: false,
+          gdl90TrafficCount: 0,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('OFFLINE'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('tab_cockpit')));
+      await tester.pumpAndSettle();
+      expect(find.text('GPS UNAVAILABLE'), findsOneWidget);
+      expect(find.byKey(const Key('location_setting_row')), findsOneWidget);
+
+      // Valid GDL 90 packets resume → live pushed State recovers without closing Settings.
+      backend.settingsState['gps_available'] = true;
+      backend.settingsState['location_source'] = 'gps';
+      backend.emitEvent(
+        StateSnapshot(
+          rx: 'listening',
+          version: backend.version,
+          settings: Map<String, dynamic>.from(backend.settingsState),
+          messages: const [],
+          gdl90Available: true,
+          gdl90TrafficCount: 2,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('GPS AVAILABLE'), findsOneWidget);
+      expect(find.byKey(const Key('location_setting_row')), findsNothing);
+    });
   });
 
   group('Dropped-utterance warning cards', () {

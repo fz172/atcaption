@@ -61,7 +61,9 @@
         "messages": "array of object — recent message buffer (transcript.final payloads), oldest first",
         "queue_depth": "int|null — utterances waiting in daemon inference buffer (>= 0)",
         "queue_capacity": "int|null — total daemon inference buffer capacity (> 0)",
-        "queue_dropped": "int|null — cumulative utterances dropped due to buffer overflow (>= 0)"
+        "queue_dropped": "int|null — cumulative utterances dropped due to buffer overflow (>= 0)",
+        "gdl90_available": "bool|null — true when GDL 90 UDP packets are actively arriving (Stratux)",
+        "gdl90_traffic_count": "int|null — count of active nearby ADS-B traffic targets (>= 0)"
       },
       "note": "sent in reply to get_state and pushed on UI (re)connect"
     },
@@ -115,7 +117,7 @@
     { "v": 1, "type": "status", "state": "error", "detail": "crispasr server exited (code 137); restarting" },
     { "v": 1, "type": "diagnostics", "level": "warn", "msg": "input clipping detected (peak -0.1 dBFS)" },
     { "v": 1, "type": "diagnostics", "level": "info", "msg": "hotword overlay rebuilt: 42 airports within 50 nm of KPAO (overlay 7)" },
-    { "v": 1, "type": "state", "rx": "listening", "version": "abc1234+model-v7", "settings": { "location": "KPAO", "location_source": "manual", "radius_nm": 50, "callsign": "N532SL", "squelch": 0.02, "logging": false, "audio_device": "plughw:2,0", "font_size_pt": 24 }, "messages": [ { "id": "1a2b3c4d5e6f4a7b8c9d0e1f2a3b4c5d", "utc_start": "2026-12-11T12:35:10Z", "text": "Tower tower, Cessna 123AB, your landing is cleared.", "is_ownship": false, "latency_ms": null } ], "queue_depth": 0, "queue_capacity": 8, "queue_dropped": 0 },
+    { "v": 1, "type": "state", "rx": "listening", "version": "abc1234+model-v7", "settings": { "location": "KPAO", "location_source": "manual", "radius_nm": 50, "callsign": "N532SL", "squelch": 0.02, "logging": false, "audio_device": "plughw:2,0", "font_size_pt": 24 }, "messages": [ { "id": "1a2b3c4d5e6f4a7b8c9d0e1f2a3b4c5d", "utc_start": "2026-12-11T12:35:10Z", "text": "Tower tower, Cessna 123AB, your landing is cleared.", "is_ownship": false, "latency_ms": null } ], "queue_depth": 0, "queue_capacity": 8, "queue_dropped": 0, "gdl90_available": false, "gdl90_traffic_count": 0 },
     { "v": 1, "type": "ack", "cmd": "set_location", "ok": true, "error": null },
     { "v": 1, "type": "ack", "cmd": "set_location", "ok": false, "error": "airport ident 'KXYZ' not found in index" },
     { "v": 1, "type": "set_location", "ident": "KPAO" },

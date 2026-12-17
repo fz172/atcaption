@@ -244,6 +244,8 @@ class CockpitController extends ChangeNotifier {
   int _queueCapacity = 8;
   int _queueDropped = 0;
   bool _hasQueueTelemetry = false;
+  bool _gdl90Available = false;
+  int _gdl90TrafficCount = 0;
   int _warningSeq = 0;
   final List<TranscriptItem> _messages = <TranscriptItem>[];
   final List<DiagnosticEntry> _diagnostics = <DiagnosticEntry>[];
@@ -267,6 +269,8 @@ class CockpitController extends ChangeNotifier {
       _queueCapacity > 0 ? queueRemaining / _queueCapacity : 1.0;
   int get queueDropped => _queueDropped;
   bool get isBufferFull => _queueCapacity > 0 && _queueDepth >= _queueCapacity;
+  bool get gdl90Available => _gdl90Available;
+  int get gdl90TrafficCount => _gdl90TrafficCount;
   List<TranscriptItem> get messages => List<TranscriptItem>.unmodifiable(_messages);
   List<DiagnosticEntry> get diagnostics => List<DiagnosticEntry>.unmodifiable(_diagnostics);
 
@@ -493,6 +497,12 @@ class CockpitController extends ChangeNotifier {
       capacity: snap.queueCapacity,
       dropped: snap.queueDropped,
     );
+    if (snap.gdl90Available != null) {
+      _gdl90Available = snap.gdl90Available!;
+    }
+    if (snap.gdl90TrafficCount != null && snap.gdl90TrafficCount! >= 0) {
+      _gdl90TrafficCount = snap.gdl90TrafficCount!;
+    }
   }
 
   void _applyQueueTelemetry({int? depth, int? capacity, int? dropped}) {

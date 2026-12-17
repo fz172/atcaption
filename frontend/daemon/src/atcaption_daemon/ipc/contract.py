@@ -104,6 +104,13 @@ def _int_or_null(d: dict[str, Any], name: str) -> int | None:
     return _int(d, name)
 
 
+def _bool_or_null(d: dict[str, Any], name: str) -> bool | None:
+    """Optional bool: missing key and explicit null both mean None."""
+    if name not in d or d[name] is None:
+        return None
+    return _bool(d, name)
+
+
 def _float(d: dict[str, Any], name: str) -> float:
     v = _key(d, name)
     if isinstance(v, bool) or not isinstance(v, (int, float)):
@@ -213,6 +220,8 @@ class Status(Event):
     queue_depth: int | None = None
     queue_capacity: int | None = None
     queue_dropped: int | None = None
+    gdl90_available: bool | None = None
+    gdl90_traffic_count: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,6 +249,8 @@ class State(Event):
     queue_depth: int | None = None
     queue_capacity: int | None = None
     queue_dropped: int | None = None
+    gdl90_available: bool | None = None
+    gdl90_traffic_count: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -387,6 +398,12 @@ def _decode_event(t: str, d: dict[str, Any]) -> Event:
         if rx not in RX_STATES:
             raise ContractError(f"state.rx '{rx}' not in {RX_STATES}")
         qd, qc, qdr = _decode_queue_fields(d, "state")
+        gdl90_available = _bool_or_null(d, "gdl90_available")
+        gdl90_traffic_count = _int_or_null(d, "gdl90_traffic_count")
+        if gdl90_traffic_count is not None and gdl90_traffic_count < 0:
+            raise ContractError(
+                f"state.gdl90_traffic_count must be >= 0, got {gdl90_traffic_count}"
+            )
         return State(
             rx=rx,
             version=_str(d, "version"),
@@ -395,6 +412,8 @@ def _decode_event(t: str, d: dict[str, Any]) -> Event:
             queue_depth=qd,
             queue_capacity=qc,
             queue_dropped=qdr,
+            gdl90_available=gdl90_available,
+            gdl90_traffic_count=gdl90_traffic_count,
         )
     if t == "ack":
         cmd = _str(d, "cmd", nonempty=True)

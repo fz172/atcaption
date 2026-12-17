@@ -173,6 +173,8 @@ class MockBackend implements AtcaptionBackend {
         'font_size_pt': _fontSizePt,
       },
       messages: List<Map<String, dynamic>>.from(_messages),
+      gdl90Available: false,
+      gdl90TrafficCount: 0,
     );
   }
 
