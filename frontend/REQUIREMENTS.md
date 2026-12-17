@@ -2,9 +2,9 @@
 
 **Project:** ATCaption — Cockpit Live ATC Radio Transcriber
 **Scope:** Production frontend running on the Raspberry Pi 5 (Flutter UI + local STT service integration)
-**Status:** Draft v7 — all decisions resolved (2026-12-11, P3 UI/IA refinements 2026-12-13; see §14); flutter-pi runtime adopted; CrispASR server mode verified as the warm-model residency mechanism (Q11); dev-machine emulation + one-command Pi deployment specified; detailed implementation task list added (§15); P0–P2 complete, ready for P3 UI build
+**Status:** Draft v8 (2026-12-16) — P0–P3 complete (`v8_all` production model shipped, extensible post-processing plugin pipeline + runway data, dropped-utterance warning cards, auto-scroll fix); hardware & sensor architecture updated (Q15: GPS HAT retired as obsolete; replaced with internal-only Stratux `gen_gdl90` daemon streaming GDL 90 UDP:4000 on Pi 5 + tethered 5" HDMI capacitive touchscreen, with automatic fallback to manual airport code)
 **Related Docs:** [../PRD.md](../PRD.md) | [README.md](README.md) | UI mock: [ui/sample_code.dart](ui/sample_code.dart)
-**Last Updated:** 2026-12-13
+**Last Updated:** 2026-12-16
 
 ---
 
@@ -14,8 +14,7 @@ ATCaption transcribes live US FAA ATC radio audio in the cockpit, 100% offline, 
 presents glanceable, high-contrast captions with critical clearance values and the
 ownship callsign highlighted.
 
-The desktop PoC is complete (Cohere Nano v7 LoRA, GGUF `q8_0`, validated via CrispASR —
-see PRD §4.3.1). This document covers the **Raspberry Pi production frontend**:
+The desktop PoC is complete (Cohere Nano v8_all LoRA, GGUF `q8_0`, superseding the initial v7 PoC — validated via CrispASR; see PRD §4.3.1). This document covers the **Raspberry Pi production frontend**:
 
 1. A **Flutter** application that renders the live transcript and hosts all user settings.
    Flutter is chosen so the team develops on macOS and deploys to the Raspberry Pi
@@ -35,6 +34,7 @@ see PRD §4.3.1). This document covers the **Raspberry Pi production frontend**:
 - TX/RX (pilot vs. controller) speaker separation; ATIS/AWOS weather cards.
 - Multi-radio (COM1/COM2) monitoring — single monitored radio assumed.
 - OTA model/app update mechanism (manual deploys for now).
+- Serving external EFBs (iPad / ForeFlight / Garmin Pilot), running a cockpit Wi-Fi AP (`hostapd`/`dnsmasq`), or Stratux GPIO AHRS — the local Stratux `gen_gdl90` daemon is strictly for ATCaption's internal use (FIS-B weather uplinks arrive on the same GDL 90 stream for future milestones; weather cards / METAR validation remain non-goals for this milestone).
 
 ---
 
@@ -42,16 +42,16 @@ see PRD §4.3.1). This document covers the **Raspberry Pi production frontend**:
 
 | Item | Requirement |
 | --- | --- |
-| Target hardware | Raspberry Pi 5 (8 GB), Raspberry Pi OS 64-bit (Debian-based, ARM64) |
-| Target display | **Landscape 5–7 inch cockpit screen (hard constraint, added 2026-12-11).** Primary: Waveshare 7" DSI capacitive touch (PRD §3.4); layout must also fit 5" panels (~800×480 / 1024×600) up to 7" 1280×800. Portrait not supported. See §3.5 |
+| Target hardware | Raspberry Pi 5 (4–8 GB) + Pi 5 Active Cooler + RTC coin cell, Raspberry Pi OS Lite 64-bit (Bookworm, ARM64); reuses Crew Dog Stratux USB sensors/radios (**GPYes USB GPS**, **1090 MHz RTL-SDR**, **red Stratux v3 978 MHz TI CC1310 UATRadio** + dual antennas) via a compact USB hub/pigtails (5 USB peripherals across 4 Pi 5 USB-A ports: 1090 SDR, 978 UATRadio, GPYes GPS, USB audio adapter, 5" screen USB touch/power). Stratux GPIO AHRS board and GPS HAT are **not** used (obsolete) |
+| Target display | **Landscape 5–7 inch cockpit screen (hard constraint, added 2026-12-11; primary display updated 2026-12-16).** Primary: tethered **5" HDMI capacitive touchscreen (~800×480 / 1024×600)** via flexible Micro-HDMI + USB touch/power cables so the Pi 5 box + radio antennas can be tucked aside with clear sky view; layout remains responsive up to 7" 1280×800 panels. Portrait not supported. See §3.5 |
 | UI framework | **Flutter**, single codebase for Mac development and Pi deployment |
 | Pi runtime | **flutter-pi** ([ardera/flutter-pi](https://github.com/ardera/flutter-pi)) + `flutterpi_tool` — **adopted 2026-12-11**. Lightweight Flutter embedder rendering directly via DRM/KMS: no X11/Wayland/desktop on the Pi (boot to console). Pin the Flutter SDK to a version `flutterpi_tool` supports; do not chase latest stable blindly |
 | Plugin policy | **No pub.dev plugins with native code** — flutter-pi only supports embedder-implemented plugins (audioplayers 5, gstreamer video, sentry, ardera's gpio/serial packages). The app stays plugin-free: IPC via `dart:io` Unix sockets, settings via `dart:io` JSON files, no audio in the UI (the daemon owns ALSA) |
 | Development host | macOS (Apple Silicon) — iterate on UI with mock data, deploy to Pi for real audio |
 | Build & deploy | **Decided (2026-12-11, supersedes the earlier "build on the Pi" option):** build on macOS with `flutterpi_tool` (`flutterpi_tool devices add pi@host`, then `flutterpi_tool run -d pi` / `build --release`) — it produces the ARM64 bundle + AOT snapshot and deploys over SSH. The flutter-pi runtime binary is installed on the Pi once (prebuilt aarch64 release artifact for Bookworm+ — current Raspberry Pi OS — or compiled from source on the Pi) |
 | Kiosk mode | Fullscreen, no window decorations, autostart at boot (systemd service launching `flutter-pi --release <bundle>`), screen blanking/suspension disabled (incl. DPMS), touch-only interaction (no keyboard/mouse assumed) |
-| Network | **None required at runtime.** 100% offline operation (PRD core constraint). Network only used for deploys and (optionally) airport-index refreshes done on a dev machine |
-| Power | Cockpit 5V/5A USB-C PD (PRD §3.1); app must tolerate abrupt power loss (no unsynced critical state; see §10) |
+| Network | **None required at runtime.** 100% offline operation (PRD core constraint). Pi stays a regular Wi-Fi client (no Stratux Wi-Fi AP) so home/hangar SSH + `push.sh` updates and airport-index refreshes work cleanly |
+| Power | Cockpit 5V/5A (25W) USB-C PD (PRD §3.1) sized for Pi 5 + Active Cooler + 1090/978 radios + GPYes GPS + USB audio + 5" screen; app must tolerate abrupt power loss (no unsynced critical state; see §10) |
 
 ---
 
@@ -164,7 +164,7 @@ milestone; auto-scroll remains as default feed behavior without a user-facing to
 | # | Setting | Control | Default / Range | Notes |
 | --- | --- | --- | --- | --- |
 | 1 | **Transcript font size** | Slider | **24 pt default; 18–34 pt, 8 steps (2 pt increments)** | Applied live to the feed on drag; persisted to the daemon via `set_font_size` on release (P3.9 aligns daemon `DEFAULT_FONT_SIZE` from `16` [range `10–48`] to `24` [range `18–34`]) |
-| 2 | **Current location** | GPS availability indicator + conditional manual airport entry (in-app QWERTY keyboard / Mac keyboard) | none | **GPS HAT planned** (NMEA over UART): Settings clearly indicates `GPS AVAILABLE` (with live fix coords) vs. `GPS UNAVAILABLE`, driven by daemon `state.settings.gps_available`; **manual airport code entry (`Manual Airport Code`) is only offered when GPS is unavailable**. Accepts both ICAO (`KE16`, `KPAO`, `PANC`) and US FAA LIDs (`E16`, `PAO`, `ANC`), persisted across restarts and displaying the full airport name (e.g. `San Martin Airport`) as a subtitle below the label. Invalid codes rejected inline via `ack.error` |
+| 2 | **Current location** | GPS availability indicator + conditional manual airport entry (in-app QWERTY keyboard / Mac keyboard) | none | **Internal Stratux `gen_gdl90` daemon** (GDL 90 UDP:4000 — Heartbeat `0x00` UTC + Ownship `0x0A` GPS fix) provides live ownship GPS fix (lat/lon + UTC time); Settings clearly indicates `GPS AVAILABLE` (with live fix coords) vs. `GPS UNAVAILABLE` (automatic fallback), driven by daemon `state.settings.gps_available`; **manual airport code entry (`Manual Airport Code`) is offered whenever GPS is unavailable or `gen_gdl90` fails**. Accepts both ICAO (`KE16`, `KPAO`, `PANC`) and US FAA LIDs (`E16`, `PAO`, `ANC`), persisted across restarts and displaying the full airport name (e.g. `San Martin Airport`) as a subtitle below the label. Invalid codes rejected inline via `ack.error` |
 | 3 | **Airport hotword radius** | Slider with inline NM readout at end | **50 nm default; range 20–100 nm (decided 2026-12-11** — daemon settings store clamps; the shared contract decoder only range-checks `> 0`**)** | Radius for selecting nearby airports into the hotword overlay (§8); includes a subtitle explaining that nearby names help the transcription engine while too large a radius adds noise and lowers accuracy |
 | 4 | **Save audio/transcript for diagnosis** | Toggle | **On** (updated 2026-12-13) | When on, daemon writes audio segments + transcripts per §9 (2 hr / 512 MB rolling cap bounds SD wear) |
 | 5 | **Ownship callsign** | Touch field + **in-app QWERTY keyboard** (plus hardware keyboard on macOS) | e.g. `N532SL` | Drives ownship highlighting/badges and a boosted hotword; confirmed in scope; daemon validation errors from `ack.error` shown inline |
@@ -182,7 +182,7 @@ the earlier standalone "diagnostics corner" placement; amends **B9**):
 1. **Cockpit** tab — hosts the six operational settings above in scrollable groups sized
    for 5"–7" landscape viewports:
    - *Display & Callsign:* Transcript font size slider (`18–34 pt`), Ownship callsign.
-   - *Location & Hotwords:* Current location (`GPS AVAILABLE` status + live fix coords when available; `Manual Airport Code` accepting ICAO + FAA codes with full airport name subtitle only offered when `GPS UNAVAILABLE`), Airport hotword radius (`20–100 NM` inline with slider + explanatory subtitle).
+   - *Location & Hotwords:* Current location (`GPS AVAILABLE` status + live fix coords from the internal Stratux `gen_gdl90` daemon when available; `Manual Airport Code` fallback accepting ICAO + FAA codes with full airport name subtitle offered whenever `GPS UNAVAILABLE` or `gen_gdl90` fails), Airport hotword radius (`20–100 NM` inline with slider + explanatory subtitle).
    - *Audio & Logging:* Gate squelch threshold (`-54` to `-12 dBFS`), Save audio/transcript
      for diagnosis toggle.
 2. **Diagnostics** sub-page/tab — system health, sensor status, and log visibility:
@@ -190,6 +190,7 @@ the earlier standalone "diagnostics corner" placement; amends **B9**):
      IPC connection state (`Connected` / `Reconnecting…` / `Offline`) + socket path, RX
      pipeline state + detail.
    - *Sensors & Audio:* Active location & location source (`GPS` vs. `MANUAL` vs. `NONE`),
+     GDL 90 / Stratux daemon status & nearby traffic count (`GDL 90: OK (N nearby)` vs. `GDL 90: UNAVAILABLE — manual fallback`),
      audio input device (`state.settings.audio_device`, read-only in P3; interactive ALSA
      card picker activates in P5/P6 when Pi hardware and device-list/set IPC land),
      diagnostic recording status (`ON`/`OFF`), and transcript buffer count (`N / 200`).
@@ -225,7 +226,7 @@ Diagnostics**.
 ## 6. Streaming & Inference Requirements
 
 ### 6.1 Model residency
-- The STT model (**Cohere Transcribe 2 Nano v7 LoRA, GGUF `q8_0`, ~481 MB file,
+- The STT model (**Cohere Transcribe 2 Nano `v8_all` LoRA, GGUF `q8_0`, ~481 MB file,
   ~0.7 GB resident**) is **loaded once at daemon start and kept in memory for the
   lifetime of the process** — no unload/reload, no per-message model load.
 - Target: daemon ready to transcribe within ~5 s of boot (measure on hardware).
@@ -290,27 +291,32 @@ regex highlighter → UI.
 
 ## 7. System Architecture
 
-Two cooperating processes on the Pi. The Flutter app is a **thin client**; it never
-touches audio or the model directly.
+Cooperating processes on the Pi: `atcaption-daemon` and `atcaption-ui` (the Flutter app is a
+**thin client** that never touches audio or the model directly), plus an optional,
+strictly internal **Stratux `gen_gdl90` daemon** (Wi-Fi AP & GPIO AHRS disabled) that
+owns the Stratux USB sensors and streams unified **GDL 90 over UDP `127.0.0.1:4000`** with
+zero EFB serving.
 
 ```mermaid
 flowchart LR
-    A["Headset tap -> USB audio / ADC HAT<br/>(16 kHz mono ALSA)"] --> B["atcaption-daemon (Python, systemd)"]
+    A["Headset tap -> USB audio / ADC HAT<br/>(16 kHz mono ALSA)"] --> B["atcaption-daemon (Python, systemd, cores 0-2, Nice=-5)"]
     A2["WAV file(s) — dev harness<br/>(--source file, paced replay)"] -.-> B
     B --> C["Energy gate / silence skip"]
-    C --> D["crispasr --server (child process)<br/>Cohere Nano v7 q8_0 loaded once, warm in RAM<br/>POST /inference per gated clip + per-request hotwords"]
-    D --> E["Degeneration guard + post-normalize"]
-    E -->|"Unix socket IPC<br/>transcript / status events"| F["atcaption-ui (Flutter)"]
-    GPS["Location source<br/>GPS (if present) or airport code"] -.-> B
-    HW["config/atc_hotwords.txt<br/>config/aircraft_airlines_hotwords.txt<br/>+ airport overlay (find_airports logic)"] -.-> D
-    F -->|"commands: set_location, set_radius,<br/>set_logging, pause/resume, set_callsign"| B
+    C --> D["crispasr --server (child process)<br/>Cohere Nano v8_all q8_0 loaded once, warm in RAM<br/>POST /inference per gated clip + per-request hotwords"]
+    D --> E["Degeneration guard + post-normalize<br/>(+ runway plugin via airport_runways.csv)"]
+    E -->|"Unix socket IPC<br/>transcript / status / drop events"| F["atcaption-ui (Flutter)"]
+    STRATUX["Stratux USB sensors<br/>(GPYes GPS + 1090 SDR + 978 UATRadio)"] -.-> R["Internal Stratux gen_gdl90 (core 3, Nice=10)<br/>No Wi-Fi AP / no AHRS -> GDL 90 UDP 127.0.0.1:4000"]
+    R -.->|"GDL 90: ownship GPS + UTC + deduplicated traffic<br/>(fail-open -> fallback to manual airport code)"| B
+    HW["config/atc_hotwords.txt + aircraft_airlines_hotwords.txt<br/>+ airport overlay + ownship + dynamic GDL 90 traffic"] -.-> D
+    F -->|"commands: set_location, set_radius,<br/>set_logging, pause/resume, set_callsign, set_font_size"| B
     B -->|"diagnostic audio + transcripts"| G["/var/lib/atcaption/logs (rotating)"]
 ```
 
 | Component | Responsibility |
 | --- | --- |
-| **atcaption-daemon** | Owns ALSA capture, silence gating, CrispASR inference, hotword-overlay management, diagnostic logging, settings persistence. Supervises `crispasr --server` as a child process (model loaded once, §6.1) and POSTs gated clips to it. Runs as a systemd service, auto-restarts on crash. Reuses the existing `src/atcaption` shared package (degeneration guard, `post_normalize_transcript`, `atcaption.airports`); the per-clip CLI backend is replaced by the server-mode backend. |
-| **atcaption-ui (Flutter)** | Renders transcript feed + settings; subscribes to daemon events; sends commands; persists UI-only prefs. Reconnects automatically if the daemon restarts. |
+| **Internal Stratux `gen_gdl90` daemon** *(optional, internal-only)* | Reuses Crew Dog Stratux USB hardware (GPYes USB GPS + 1090 MHz RTL-SDR + red Stratux v3 978 MHz TI CC1310 UATRadio, pinned `CPUAffinity=3`, `Nice=10`) with Wi-Fi AP (`hostapd`/`dnsmasq`) and GPIO AHRS disabled. Streams standard **GDL 90 over UDP `127.0.0.1:4000`** (ownship GPS, UTC time, deduplicated 1090/978/TIS-B traffic, and FIS-B uplinks for future use). Strictly internal — zero EFB/iPad serving. Strictly fail-open: if radios or `gen_gdl90` fail, `atcaption-daemon` continues transcribing via manual airport code fallback. |
+| **atcaption-daemon** | Owns ALSA capture, silence gating, CrispASR inference, hotword-overlay management, optional GDL 90 (`gdl90.py`) ingestion (portable without code changes to Sentry/Stratus/external Stratux over Wi-Fi), diagnostic logging, settings persistence. Supervises `crispasr --server` as a child process (model loaded once, §6.1) and POSTs gated clips to it. Runs as a systemd service (`CPUAffinity=0 1 2`, `Nice=-5`), auto-restarts on crash. Reuses the existing `src/atcaption` shared package (degeneration guard, extensible `post_normalize_transcript` plugin pipeline + runway data, `atcaption.airports`); the per-clip CLI backend is replaced by the server-mode backend. |
+| **atcaption-ui (Flutter)** | Renders transcript feed + settings; subscribes to daemon events; sends commands; surfaces drop warnings; reconnects automatically if the daemon restarts. |
 
 **Why this split:** the model must stay warm regardless of UI restarts/updates; audio
 capture must not depend on the UI process lifetime; the STT stack is already Python —
@@ -327,9 +333,9 @@ Transport: **Unix domain socket**, newline-delimited JSON (simplest; gRPC option
 | --- | --- | --- |
 | `transcript.partial` | `{id, utc_start, text, is_ownship}` | In-progress text for the current transmission (updates in place) |
 | `transcript.final` | `{id, utc_start, text, is_ownship, latency_ms}` | Finalized message card |
-| `status` | `{state: listening\|transcribing\|paused\|error, detail}` | RX LIVE / PAUSED badge, error surfacing |
+| `status` | `{state: listening\|transcribing\|paused\|error, detail, queue_depth?, queue_capacity?, queue_dropped?}` | RX LIVE / PAUSED badge, error surfacing, queue saturation & dropped-utterance warning cards |
 | `diagnostics` | `{level, msg}` | Optional: device errors, clipping warnings |
-| `state` | `{rx, version, settings, messages}` | Snapshot for UI (re)connect: effective settings + recent message buffer (§10) — reply to `get_state`, also pushed on reconnect |
+| `state` | `{rx, version, settings, messages, queue_depth?, queue_capacity?, queue_dropped?, gdl90_available?, gdl90_traffic_count?}` | Snapshot for UI (re)connect: effective settings, queue telemetry, optional GDL 90 health (P4.5), + recent message buffer (§10) — reply to `get_state`, also pushed on reconnect |
 | `ack` | `{cmd, ok, error}` | Command acceptance confirmation (error set when `ok: false`) |
 
 **Commands (UI → daemon):**
@@ -377,38 +383,34 @@ and the regression harness possible without touching pipeline code.
 
 ---
 
-## 8. Location & Airport Hotwords
+## 8. Location, Airport & Traffic Hotwords
 
-- **Location source (decided 2026-12-11):** a **GPS HAT** is planned (NMEA sentences
-  over the Pi's UART). When a valid fix exists, its lat/lon drive the overlay;
-  otherwise — or when the user overrides — the manually entered airport code's centroid
-  is used. The app must work fully with **no GPS hardware installed**. The UI should
-  indicate the active location source (GPS fix vs. manual airport code).
-- **Index:** `config/airport_coords.csv` — public-domain OurAirports, active US
-  airports with derived spoken names (~25 k rows; heliports excluded by default),
-  built/refreshed by `frontend/tools/build_airport_index.py` on a dev machine and
-  shipped with the app (refresh is a maintenance task, not a runtime one).
-- **Overlay generation:** given the current location (GPS fix or airport-code centroid)
-  and the **hotword radius (default 50 nm)**, select the K nearest airports and emit
-  Title-Cased spoken names as a CrispASR hotword file with per-phrase boost — exactly
-  the logic of `frontend/tools/find_airports.py` (+ `src/atcaption.airports`).
-- **Triggers to regenerate:** location change, radius change, GPS fix update —
-  **with the GPS churn rule (decided 2026-12-11):** a fix rebuilds the airport
-  overlay only after the position has moved ≥ `radius − 5` nm since the last
-  build (radius clamps to 20–100 nm → threshold 15–95 nm); a fix that is
-  missing/inaccurate (GGA quality 0, RMC status V, implausible coords) never
-  updates anything — the overlay holds. An explicit `set_location` is a manual
-  override (latest-wins) until a fix moves past the threshold, which lets GPS
-  reclaim. Regeneration is fast (local CSV query) and must not interrupt in-flight inference;
-  the new overlay applies from the next decoded segment.
+- **Primary sensor source (GDL 90 UDP:4000, amended 2026-12-16, supersedes Q3 GPS HAT):** the Pi 5 box runs Stratux's internal **`gen_gdl90` daemon** (owning the Crew Dog Stratux **GPYes USB GPS**, **1090 MHz RTL-SDR**, and **red Stratux v3 TI CC1310 978 MHz UATRadio**, with Wi-Fi AP & GPIO AHRS disabled). `atcaption-daemon` listens for standard **GDL 90 (`0x7E`-framed, CRC-16 verified)** packets on a configurable UDP host/port (default `127.0.0.1:4000`):
+  - **`0x00` Heartbeat:** liveness, GPS-valid bit, and UTC timestamp (alongside the Pi 5 RTC coin cell).
+  - **`0x0A` Ownship Report** (+ `0x0B` Ownship Geometric Altitude): lat/lon, altitude, groundspeed/track, airborne/ground flag → drives the airport & runway overlay and local traffic radius filter (existing [gps.py](daemon/src/atcaption_daemon/gps.py) serial NMEA remains available as an optional standalone fallback if running without `gen_gdl90`).
+  - **`0x14` Traffic Report:** deduplicated 1090ES / 978 UAT / TIS-B nearby aircraft callsigns (details below).
+  - **`0x07` FIS-B Uplink:** ignored in MVP hotword biasing; arrives on the same GDL 90 wire ready for future local METAR / altimeter / wind integration.
+  - Because GDL 90 is open and hardware-agnostic, the exact same listener works without code changes if connected over Wi-Fi to an external Sentry, Stratus, or Stratux box.
+- **Fail-open fallback contract:** the app must work fully if `gen_gdl90` is stopped, crashed, absent, unplugged, or reports no valid GPS fix (GPS-valid bit cleared, implausible coords, or silent > 10 s). In any failure/unavailable state:
+  - `atcaption-daemon` continues capturing and transcribing uninterrupted;
+  - the overlay holds the last valid build or falls back immediately to the **manually entered airport code** centroid (`settings.location`);
+  - `gps_available: false` surfaces to the UI so **Settings → Cockpit** reveals **Manual Airport Code** entry;
+  - once `gen_gdl90` recovers and delivers valid ownship GPS packets, live GPS automatically reclaims location (respecting the `radius − 5` nm churn rule and explicit manual-override semantics below).
+- **Index & runway data:**
+  - `config/airport_coords.csv` — public-domain OurAirports, active US airports with derived spoken names (~25 k rows; heliports excluded by default), built/refreshed by `frontend/tools/build_airport_index.py` on a dev machine and shipped with the app.
+  - `config/airport_runways.csv` — runway inventory (~19.9 k US airports) consumed by the post-processing runway plugin.
+- **Overlay generation:** given the current location (GDL 90 ownship GPS fix or airport-code centroid) and the **hotword radius (default 50 nm)**, select the K nearest airports and emit Title-Cased spoken names as a CrispASR hotword file with per-phrase boost — exactly the logic of `frontend/tools/find_airports.py` (+ `src/atcaption.airports`).
+- **Triggers to regenerate:** location change, radius change, GPS fix update — **with the GPS churn rule (decided 2026-12-11):** a fix rebuilds the airport overlay only after the position has moved ≥ `radius − 5` nm since the last build (radius clamps to 20–100 nm → threshold 15–95 nm); a fix that is missing/inaccurate never updates anything — the overlay holds. An explicit `set_location` is a manual override (latest-wins) until a fix moves past the threshold, which lets GPS reclaim. Regeneration is fast (local CSV query) and must not interrupt in-flight inference; the new overlay applies from the next decoded segment.
+- **Nearby ADS-B traffic callsigns (GDL 90 `0x14`, P4.5):**
+  - `atcaption-daemon` extracts active `0x14` Traffic Reports (**strictly fail-open** on malformed/corrupt frames or UDP silence), filters targets with non-empty callsigns within ~20 nm of the effective position (or all recent targets when position is unavailable) and seen within the last ~180 s, capped at the ~30 closest aircraft, and expands them into spoken hotword phrases (e.g., `N172SP` → `172 Sierra Papa`, `72 Sierra Papa`, `November 172 Sierra Papa`; airline ICAO `SWA1423` → `Southwest 1423`).
+  - When `gen_gdl90` stops or fails, stale traffic expires cleanly within 180 s and transcription continues with layers 1–4 intact.
 - **Effective hotword stack at inference:**
   1. `config/atc_hotwords.txt` (generic FAA/CTAF phraseology),
   2. `config/aircraft_airlines_hotwords.txt` (~90 types + US airline callsigns),
-  3. generated airport overlay,
-  4. ownship callsign (added as a boosted hotword — confirm, PRD §2.2).
-- **Location display:** header shows the active tail + monitored radio; active
-  airport and location source (`GPS` vs. `MANUAL` vs. `NONE`) appear in **Settings →
-  Diagnostics** (and inline on the Location row in **Settings → Cockpit**).
+  3. generated airport overlay (from GDL 90 ownship GPS fix or manual airport-code fallback),
+  4. ownship callsign (added as a boosted hotword — PRD §2.2),
+  5. dynamic nearby ADS-B traffic callsigns (from GDL 90 `0x14` Traffic Reports; omitted cleanly when unavailable).
+- **Location & radio display:** header shows the active tail + `GPS` (or location ident); active airport, location source (`GPS` vs. `MANUAL` vs. `NONE`), and **GDL 90 / Stratux daemon status + nearby traffic count** appear in **Settings → Diagnostics** (and inline on the Location row in **Settings → Cockpit**).
 
 ---
 
@@ -434,7 +436,8 @@ When enabled, the daemon records for post-flight diagnosis:
 | Boot | Full system (daemon + UI) usable within ~30 s of Pi power-on; model warm within ~5 s of daemon start (targets to verify on hardware) |
 | Reliability | systemd auto-restart for daemon and UI; UI reconnects to daemon without user action; transcript buffer survives UI restart (daemon keeps last N messages for `get_state`) |
 | Power loss | No corruption of settings/log files (atomic writes; journaling FS); device must not require manual intervention after abrupt power-off |
-| Memory | Model ~0.7 GB + daemon ~0.3 GB + Flutter UI ~0.3 GB — comfortable within 8 GB; no swap thrash |
+| Memory | Model ~0.7 GB + daemon ~0.3 GB + Flutter UI ~0.3 GB + optional Stratux `gen_gdl90` (~0.08 GB RSS, core 3) — comfortable within 4–8 GB; no swap thrash |
+| Sensor resilience | Failure, crash, or unplugging of Stratux `gen_gdl90` (or its GPYes USB GPS, 1090 SDR, or 978 UATRadio) must never stall audio capture, transcription, or UI rendering; location falls back cleanly to manual airport code and stale GDL 90 traffic expires |
 | Thermal | Runs with Pi 5 Active Cooler; sustained inference load must not throttle (monitor in ground test, PRD Milestone 2) |
 | Offline | Zero network dependency at runtime |
 | Performance | UI ≥ 30 fps while streaming partials; transcript feed handles long sessions (message list capped/paged, e.g., keep last 200 messages in memory) |
@@ -513,11 +516,12 @@ One release tarball / `dist/` directory containing everything the Pi needs:
 
 | Artifact | Source |
 | --- | --- |
-| `model/model-q8_0.gguf` (~481 MB) | `releases/model/` (v7 product model) |
+| `model/model-q8_0.gguf` (~481 MB) | `releases/model/` (`v8_all` product model) |
 | `crispasr` Linux ARM64 CPU binary + license notices | CrispASR release assets (verify the `linux-arm64` asset at packaging time) + `THIRD_PARTY_NOTICES.txt` |
 | `daemon/` — `src/atcaption` package + pinned runtime deps + daemon entrypoint + systemd unit | this repo |
-| `config/` — `atc_hotwords.txt`, `aircraft_airlines_hotwords.txt`, `airport_coords.csv` (~25k rows), default settings | this repo |
+| `config/` — `atc_hotwords.txt`, `aircraft_airlines_hotwords.txt`, `airport_coords.csv` (~25k rows), `airport_runways.csv` (~19.9k airports), default settings | this repo |
 | `ui/` — flutter-pi asset bundle + AOT snapshot (`flutterpi_tool build --arch=arm64 --release`), flutter-pi runtime binary (aarch64, Bookworm+ build), systemd unit | built via flutterpi_tool (§2) |
+| `stratux/` — optional internal `gen_gdl90` templates (`stratux.conf` with AP/AHRS disabled, GDL 90 on `127.0.0.1:4000`, `udev` rules for Stratux USB hardware, systemd core-3 drop-in for `stratux.service`) | this repo |
 | `fixtures/` — one small test WAV for the post-install smoke test | benchmark corpus |
 | `install.sh`, `VERSION` manifest (git sha, model version, checksums) | this repo |
 
@@ -528,20 +532,30 @@ One release tarball / `dist/` directory containing everything the Pi needs:
 - Installs OS dependencies (Raspberry Pi OS Bookworm: python3-venv, ALSA/userland
   libs, etc.), creates the daemon venv, installs crispasr binary + model + configs,
   installs the flutter-pi runtime + UI bundle, installs both systemd units
-  (`atcaption-daemon.service`, `atcaption-ui.service` → `flutter-pi --release`).
-- Configures kiosk boot: console autologin + screen blanking/DPMS off (automated via
-  non-interactive raspi-config where possible; otherwise clearly documented).
+  (`atcaption-daemon.service` pinned `CPUAffinity=0 1 2` / `Nice=-5`, `atcaption-ui.service` → `flutter-pi --release`).
+- **Optional `--with-stratux` internal GDL 90 daemon setup (internal-only, no Wi-Fi AP / no AHRS):**
+  installs/configures Stratux `gen_gdl90` + `dump1090` for Bookworm `arm64` streaming
+  GDL 90 to `127.0.0.1:4000`, disables Wi-Fi AP (`hostapd`/`dnsmasq`) and GPIO AHRS,
+  installs `udev` rules for Stratux USB hardware (GPYes GPS, 1090 SDR, red Stratux v3
+  978 UATRadio), and pins `stratux.service` to core `3` (`Nice=10`). Keeps Pi Wi-Fi in
+  regular client mode so home/hangar SSH + `./deploy/push.sh` updates work cleanly.
+  Core install without `--with-stratux` continues to work identically with zero radio hardware.
+- Configures kiosk boot: console autologin + screen blanking/DPMS off + Pi 5
+  `usb_max_current_enable=1` (automated via non-interactive `raspi-config`/boot config
+  where possible; otherwise clearly documented).
 - **Fails fast** with clear messages on missing/corrupt artifacts (checksum
   verification); never leaves a half-installed service running.
-- Finishes with `atcaption doctor` (§11.4) + a **smoke test**: the bundled fixture WAV
-  through the harness path → a transcript event must arrive before the install is
-  declared successful.
+- Finishes with `atcaption doctor` (§11.4 — treats missing/stopped `gen_gdl90` or radios
+  as **warning (informational)**, never a hard install/startup failure) + a **smoke test**:
+  the bundled fixture WAV through the harness path → a transcript event must arrive before
+  the install is declared successful.
 - Optional `--uninstall` (keeps logs/settings by default).
 
 ### 12.3 Update flow
 
 - Dev machine: `./deploy/push.sh` (or `make deploy`) = build staging artifact →
-  rsync to the Pi → ssh `install.sh`.
+  rsync to the Pi → ssh `install.sh`. (Overwrites app/model/units cleanly via regular
+  client Wi-Fi without touching OS-level Stratux packages unless `--with-stratux` is passed.)
 - Version string (git sha + model version) is shown in **Settings → Diagnostics** and
   in `doctor` output, so field devices are always identifiable.
 
@@ -552,6 +566,8 @@ One release tarball / `dist/` directory containing everything the Pi needs:
 | CrispASR ARM64 Linux build availability/quality | ✅ Asset exists: v0.8.59 ships `crispasr-linux-arm64.tar.gz` (verified 2026-12-11). Remaining check: download + run it on the Pi early (Milestone 2 bring-up) — server mode + hotwords + §6.4 latency |
 | Python runtime deps need aarch64/Bookworm wheels (or be pure Python) | Lock daemon deps; prefer stdlib/pure-Python paths |
 | flutter-pi aarch64 release binary requires glibc ≥ 2.34 | Bookworm (glibc 2.36) and Trixie are fine |
+| USB power & port density (5 USB devices on 4 Pi 5 USB-A ports) | Use 5V/5A USB-C PD (`usb_max_current_enable=1`) + compact USB hub for GPYes GPS, 978 UATRadio, and USB audio; keep 1090 SDR & 5" screen touch/power directly on Pi ports; use 3.5 mm ground-loop isolator on audio |
+| Stratux `gen_gdl90` + `dump1090` on Bookworm `arm64` (Pi 5) | Verify native `arm64` build/install with Wi-Fi AP and GPIO AHRS disabled and red Stratux v3 978 UATRadio + 1090 SDR + GPYes GPS streaming GDL 90 cleanly on `127.0.0.1:4000` |
 | SD card endurance & capacity | ~0.5 GB model + configs + UI bundle fits any ≥8 GB card; use high-endurance SD (PRD §3.5) |
 
 ---
@@ -580,7 +596,7 @@ One release tarball / `dist/` directory containing everything the Pi needs:
 | --- | --- | --- |
 | **Q1** | **Silence gating:** Silero VAD vs. energy gate. PRD §2.1 measured Silero-in-front-of-CrispASR as *worse* (WER ↑, throughput ~½). | ✅ **RESOLVED** — energy gate (§6.3), with a user-adjustable **squelch threshold** setting (§4 #6) to mitigate engine noise; gating stays pluggable |
 | **Q2** | **Audio hardware:** USB sound card vs. ADC-capable HAT (Pi 5 has no analog input). | ✅ **RESOLVED** — support both; hardware-agnostic via configurable ALSA capture device |
-| **Q3** | **GPS:** hardware planned, or manual-only? | ✅ **RESOLVED** — GPS HAT planned (NMEA/UART); manual airport-code entry must work fully without GPS; fix takes priority when valid |
+| **Q3** | **GPS:** hardware planned, or manual-only? | ⚠️ **SUPERSEDED by Q15 (2026-12-16)** — the earlier GPS HAT (NMEA/UART) plan is **obsolete**; replaced by Stratux `gen_gdl90` streaming GDL 90 over UDP `127.0.0.1:4000`, retaining mandatory manual airport-code fallback whenever `gen_gdl90` fails or loses GPS fix |
 | **Q4** | **Settings scope:** include the mock's extra controls? | ✅ **RESOLVED** — the six settings in §4 (four initial + ownship callsign + gate squelch threshold); dimmer, night-red mode, auto-scroll toggle out of scope |
 | **Q5** | **Architecture:** daemon owns audio + inference; Flutter is a thin IPC client (§7)? | ✅ **RESOLVED** — confirmed |
 | **Q6** | **Diagnostic retention/export policy** (§9)? | ✅ **RESOLVED** — rolling cap (≈ last 2 flight-hours or 512 MB, whichever first), USB export |
@@ -592,6 +608,7 @@ One release tarball / `dist/` directory containing everything the Pi needs:
 | **Q12** | **Build-time decisions B1–B9** (§15): settings-store ownership, ownship hotword, ALSA mechanism, guard scope, nm support, boost default, pause-vs-in-flight, message ids/buffer, device-picker placement | ✅ **RESOLVED (adopted as proposed, 2026-12-11; B9 amended 2026-12-13 per Q14)** — B1 unified settings store (daemon owns one JSON incl. font size; UI reads via `get_state`) · B2 ownship callsign = boosted hotword layer 4 · B3 `AlsaLiveSource` via `arecord` subprocess (stdlib-only; `sounddevice` fallback only if gap handling demands) · B4 degeneration guard on partials **and** finals, post-normalize on finals · B5 explicit nm path in daemon code (km/mi interfaces of `find_airports.py` untouched) · B6 `hotwords_boost` inherits the E16-validated batch value, re-validated via harness regression · B7 pause lets an in-flight `/inference` finish (seconds), then stops; pre-pause audio not lost · B8 message ids = uuid4 hex; `get_state` buffer N = 50 · B9 ALSA device picker & system diagnostics live in **Settings → Diagnostics** (amending the earlier standalone diagnostics corner) |
 | **Q13** | **B10 — daemon ↔ shared-package dependency strategy:** the daemon reuses `post_normalize_transcript` / `guard_transcript` / `atcaption.airports`, but the root `atcaption` distribution carries heavy ML deps (torch, transformers) that must never reach the Pi daemon venv (§12.4) | ✅ **RESOLVED (implemented in P0, 2026-12-11)** — the reused modules are **pure stdlib** (verified: `re`/`wave`/`csv`/`math` only; package backends are lazily imported by design). The `atcaption-daemon` package therefore declares **zero install dependencies** and loads the shared modules at runtime via `atcaption_daemon.shared`: normal `import atcaption.*` in the dev checkout, file-based fallback via `--atcaption-src`/`ATCAPTION_SRC` in production (install.sh places the light subset; Pi venv never installs the root distribution). Splitting the root package into a light base + `[ml]` extra is a worthwhile follow-up refactor, **not** required for this milestone |
 | **Q14** | **P3 UI design & IA refinements:** touch keyboard on `flutter-pi`, squelch slider scale + Calibrate timing, Settings/Diagnostics IA, daemon font-size default mismatch, macOS dev sandbox, mock vs. socket startup, and empty-callsign/NATO ownship matching | ✅ **RESOLVED (2026-12-13)** — (1) Include a **lightweight in-app QWERTY keyboard** in P3.8 for ICAO & callsign touch entry on `flutter-pi` (hardware keyboard still works on macOS); (2) map the squelch slider on a **log / dBFS scale** (`-54` to `-12 dBFS`, `~0.002–0.251` RMS) and **defer the ~5 s ambient "Calibrate" action to P6.2**; (3) redesign the Settings modal IA into **Cockpit** (6 settings) and **Diagnostics** (version, IPC state/socket, RX detail, location + GPS/MANUAL source, read-only `audio_device` until P5/P6, logging/buffer stats, event log) sub-pages, amending B9; (4) align daemon `DEFAULT_FONT_SIZE = 24` (`18–34`) in P3.9 when adding `set_font_size`; (5) disable macOS App Sandbox in dev entitlements for `AF_UNIX` IPC; (6) connect to the real daemon socket by default, with `--dart-define=ATCAPTION_MOCK=true` for standalone UI dev; (7) guard empty callsigns in the highlight regex and trust daemon `is_ownship` for NATO phonetic matches |
+| **Q15** | **Internal Stratux `gen_gdl90` (GDL 90 UDP:4000) + tethered 5" HDMI screen (retires GPS HAT):** | ✅ **RESOLVED (2026-12-16, supersedes Q3)** — Pi 5 reuses Crew Dog Stratux USB sensors/radios (**GPYes USB GPS**, **1090 MHz RTL-SDR**, **red Stratux v3 TI CC1310 978 MHz UATRadio** + dual antennas) running internal-only Stratux **`gen_gdl90` + `dump1090`** streaming unified **GDL 90 over UDP `127.0.0.1:4000`** (`0x00` UTC/heartbeat, `0x0A` ownship GPS, `0x14` deduplicated traffic, plus `0x07` FIS-B uplinks on the wire for future METAR/wind milestones — and zero-code portability to external Sentry/Stratus/Stratux over Wi-Fi). **No** Stratux Wi-Fi AP, **no** EFB/iPad serving, **no** GPIO AHRS board, and **no** GPS HAT. Mandatory fail-open fallback: if `gen_gdl90` fails, crashes, or is absent, audio transcription runs uninterrupted and **Manual Airport Code** fallback drives the airport overlay. Display switches to a **tethered 5" HDMI capacitive touchscreen** (Micro-HDMI + USB touch/power) so the Pi 5 + radio box can sit tucked aside near a window; compact USB hub + 5V/5A USB-C PD handle all 5 USB devices |
 
 ---
 
@@ -611,19 +628,19 @@ benchmark scoring (`training/benchmarks/cockpit_e16`, `liveatc_kpao`).
 
 Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q12/Q13).
 
-### Task status (updated 2026-12-13)
+### Task status (updated 2026-12-16)
 
 | Phase | Progress | Detail |
 | --- | --- | --- |
 | P0 Foundations & toolchain | **5/5 ✅** | Flutter 3.47.9 + flutterpi_tool 0.13.0 pinned; ARM64 cross-build verified; IPC contract green on both sides; VERSION manifest; decisions recorded |
 | P1 Daemon core | **13/13 ✅** | P1 complete — audio seam, energy gate, STT supervisor/backend, hotword stack + airport overlay, output pipeline, settings store, IPC server, pause/resume, diagnostic logging, ALSA source, GPS |
-| P2 Harness, doctor, dev launch | **6/6 ✅** | P2.1 harness ✅ · P2.2 latency report ✅ (dev baseline: e2e p90 0.38 s vs ≤ 4 s target — `reports/latency-baseline-2026-12-13.md`, post gate-cap) · P2.3 regression suite ✅ (`atcaption-harness regress`: golden diffs + shared WER scorer — green on a clean tree, red on injected changes) · P2.4 doctor ✅ (`atcaption doctor`: 9 checks, exit 0 on macOS dev box; every fail path proven by synthetic broken envs; wired as `atcaption-doctor` script + `atcaption-daemon doctor` + `atcaption-harness doctor`) · P2.5 dev launcher ✅ (repo-root `dev.sh`: doctor preflight → daemon file-replay → `fvm flutter run -d macos`, one session, clean shutdown; UI half of the done-when lands with P3.3) · P2.6 fixture ✅ (`frontend/fixtures/atc_smoke.wav` + manifest; byte-exact golden via the daemon path) — **P2 complete; next: P3 Flutter UI** |
-| P3 Flutter UI | **10/10 ✅** | P3 complete — landscape kiosk shell (`ATCaptionApp`), dark tokens, AF_UNIX JSONL client (`UnixSocketBackend`) + `MockBackend`, cockpit chrome + recovery banner, 200-cap auto-scrolling feed, rich entity highlighter, 5"/7" responsive layout (tested @ DPR 1.0/1.5/2.24), Settings sheet (Cockpit + Diagnostics tabs) + in-app QWERTY keyboard, `set_font_size` + daemon `DEFAULT_FONT_SIZE=24` (`18–34`); ARM64 `pi5-64/app.so` + macOS debug builds green; next: P4 Mac integration |
-| P4 Mac integration | 1/4 | P4.3 ✅ (golden manifest + latency baseline); next: P4.1 full-stack run, P4.2 UI legs, P4.4 soak |
-| P5 Pi packaging | 0/7 | ARM64 bundle path (`pi5-64/app.so`) verified for production UI |
-| P6 Ground tests | 0/8 | needs Pi hardware |
+| P2 Harness, doctor, dev launch | **6/6 ✅** | P2.1 harness ✅ · P2.2 latency report ✅ (dev baseline: e2e p90 0.38 s vs ≤ 4 s target — `reports/latency-baseline-2026-12-13.md`, post gate-cap) · P2.3 regression suite ✅ (`atcaption-harness regress`: golden diffs + shared WER scorer — green on a clean tree, red on injected changes) · P2.4 doctor ✅ (`atcaption doctor`: 9 checks, exit 0 on macOS dev box; every fail path proven by synthetic broken envs; wired as `atcaption-doctor` script + `atcaption-daemon doctor` + `atcaption-harness doctor`) · P2.5 dev launcher ✅ (repo-root `dev.sh`: doctor preflight → daemon file-replay → `fvm flutter run -d macos`, one session, clean shutdown; UI half of the done-when lands with P3.3) · P2.6 fixture ✅ (`frontend/fixtures/atc_smoke.wav` + manifest; byte-exact golden via the daemon path) — **P2 complete** |
+| P3 Flutter UI | **10/10 ✅** | P3 complete — landscape kiosk shell (`ATCaptionApp`), dark tokens, AF_UNIX JSONL client (`UnixSocketBackend`) + `MockBackend`, cockpit chrome + recovery banner, 200-cap auto-scrolling feed, rich entity highlighter, 5"/7" responsive layout (tested @ DPR 1.0/1.5/2.24), Settings sheet (Cockpit + Diagnostics tabs) + in-app QWERTY keyboard, `set_font_size` + daemon `DEFAULT_FONT_SIZE=24` (`18–34`); ARM64 `pi5-64/app.so` + macOS debug builds green; queue-drop warning cards + auto-scroll fix landed 2026-12-15 |
+| P4 Mac integration | 2/10 | P4.3 ✅ (regression baseline) · P4.8 ✅ (repo docs updated 2026-12-16); remaining in priority order: **P0** `P4.6` live `State` push bug fix + `P4.5` GDL 90 listener & 5th hotword layer → **P1** `P4.7` prod CLI/`shared.py` Pi blockers + `P4.9` threads/`doctor`/`version.py` readiness → **P2** `P4.1` full-stack, `P4.2` UI latency, `P4.4` soak → **P3** `P4.10` code comments/USB GPS reconnect polish |
+| P5 Pi packaging | 0/8 | ARM64 bundle path (`pi5-64/app.so`) verified for production UI; adds `--with-stratux` internal `gen_gdl90` templates (`P5.5`/`P5.6`) + hardware bring-up (`P5.8`) |
+| P6 Ground tests | 0/8 | needs Pi hardware (updated for 5" tethered HDMI screen + internal Stratux `gen_gdl90` & fallback shakedown) |
 
-**Test totals: 394 Python (daemon) + 69 Dart (UI) — all green.**
+**Test totals: 418 Python (daemon) + 79 Dart (UI) — all green (as of 2026-12-16).**
 
 ### P0 — Foundations & toolchain
 
@@ -756,26 +773,33 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 | P3.9 | ✅ | **Unified settings persistence (B1):** font size stored in the daemon's atomic `settings.json` (never `shared_preferences`), adding `set_font_size` to the IPC contract (`contract.json`, Python daemon, Dart client) and aligning daemon `DEFAULT_FONT_SIZE = 24` (`18–34`); UI reads via `get_state` — **done across `contract.json`, `settings/__init__.py`, `ipc/contract.py`, `runtime.py`, and `lib/ipc/contract.dart`** | §7.2, §2, Q14 | Survives restart and abrupt power loss — **verified in daemon `test_settings.py`, `test_ipc_contract.py`, `test_runtime.py` + Dart `ipc_contract_test.dart`** |
 | P3.10 | ✅ | **Status/error surfacing:** `status` events drive RX badge + error detail; daemon-crash recovery banner with one-tap shortcut to **Settings → Diagnostics**; version string & event log in **Settings → Diagnostics** — **done: recovery banner + Diagnostics sub-page in `cockpit_screen.dart` / `settings_sheet.dart`** | §7.1, §10, §12.3, Q14 | Simulated daemon crash → visible recovery state → buffer restored via `get_state` — **verified in `test/cockpit_ui_test.dart` + `test/ipc_client_test.dart`** |
 
-### P4 — Mac full-stack integration & baselines
+### P4 — Mac full-stack integration, GDL 90 sensor path & readiness fixes (ordered P0 → P3)
 
-| ID | Task | Ref | Done when |
-| --- | --- | --- | --- |
-| P4.1 | **Full-stack dev run:** real daemon (file-replay source) + real UI over Unix sockets — not the mock | §11.3 | §11.3 procedure works end-to-end on macOS |
-| P4.2 | **Measure §6.4 targets on the dev machine:** final ≤ ~4 s per 5 s clip (projected 2–4 s), partial lag < ~2 s, UI event→display < 100 ms; record report — *daemon-side legs already baselined by P2.2 (`daemon/reports/latency-baseline-2026-12-13.md`); remaining: full-stack + UI legs, and the partial question once a streaming-decode decision exists* | §6.4, §11.2 | Numbers recorded; any miss flagged and root-caused before Pi work |
-| P4.3 | ✅ | **Regression baseline:** store expected transcripts + latency baseline; wire into P2.3 — **done: expected transcripts stored in `daemon/tests/assets/atc/manifest.json` (the P2.3 goldens), latency baseline in `daemon/reports/latency-baseline-2026-12-13.{md,jsonl}`, both consumed by `atcaption-harness regress`** | §11.2 | `harness regress` green on a clean checkout, red on injected text changes — **both directions tested (real-stack pytest: clean tree → exit 0; perturbed golden → exit 1)** |
-| P4.4 | **Soak test:** multi-hour file-replay session; watch daemon + UI memory, message cap, log cap, reconnect stability | §10 | No leaks/corruption; §10 memory + performance targets hold |
+| ID | Priority | Task | Ref | Done when |
+| --- | --- | --- | --- | --- |
+| P4.6 | **P0 (Bug)** | **Live sensor-edge UI `State` push fix + GDL 90 failure/manual-fallback tests:** fix `runtime.py` (`_on_gps_fix` / `_on_gps_status` / GDL 90 callbacks) to broadcast an updated `State` frame on GPS/GDL 90 availability edges (currently only `Diagnostics` text is emitted, leaving Settings stuck on `GPS AVAILABLE` without revealing `Manual Airport Code` until UI restart) + trigger `refreshState()` on Settings open; prove via end-to-end daemon + UI tests that stopped `gen_gdl90`, UDP silence (> 10 s), corrupt frames, or cleared GPS-valid bit never crashes or stalls transcription, flips Settings live to `GPS UNAVAILABLE` + `Manual Airport Code`, preserves manual airport overlay, expires stale traffic cleanly, and automatically reclaims live GPS/traffic upon valid GDL 90 recovery | §4 #2, §8, §10 | Live Settings UI switches automatically between `GPS AVAILABLE` and `GPS UNAVAILABLE` + `Manual Airport Code` across simulated `gen_gdl90` kill/recovery without restarting the UI, with zero lost audio |
+| P4.5 | **P0 (Feature)** | **GDL 90 UDP listener (`gdl90.py`) + 5th hotword layer + context hooks (Mac-testable):** pure-stdlib UDP listener (`--gdl90-addr` CLI + `gdl90_host`/`gdl90_port`/`gdl90_enabled` settings, default `127.0.0.1:4000`) + HDLC `0x7E` unstuffing + CRC-16 verifier parsing Heartbeat (`0x00`), Ownship (`0x0A`/`0x0B`), and Traffic (`0x14`) — ignoring FIS-B (`0x07`) cleanly — plus recorded/synthetic packet replay in dev/CI; drives live ownship GPS (reusing `gps.py` `radius − 5` nm churn math) and extends `HotwordStackManager` (`hotwords/stack.py`) from 4 layers to **5 layers** with a debounced `traffic_callsigns` layer + pure-stdlib ADS-B callsign expander (default 20 nm, 180 s TTL, ~30 closest: `N172SP` → `172 Sierra Papa` / `72 Sierra Papa` / `November 172 Sierra Papa`, airline ICAO → spoken airline + number); extends `PostProcessContext` (`src/atcaption/postprocess/base.py`) with `nearby_callsigns: tuple[str, ...] = ()` for future traffic-assisted callsign repair; surfaces `gdl90_available` + `gdl90_traffic_count` through `contract.json`, `contract.py`, `contract.dart`, `cockpit_controller.dart`, and **Settings → Diagnostics**; strictly fail-open on silence/malformed frames | §8, §7.1 | Recorded/synthetic GDL 90 stream updates ownship GPS overlay, injects live traffic callsigns into `/inference` hotwords & `PostProcessContext`, and shows `GDL 90: OK (N nearby)` in Diagnostics; UDP silence or corrupt packets degrade cleanly with zero transcription disruption |
+| P4.7 | **P1 (Bug)** | **Production CLI & `shared.py` Pi-install blockers:** (1) wire `--atcaption-src` (currently parsed in `__main__.py` and dropped in `resolve_config()`) so installed Pi units locate the B10 shared subset cleanly; (2) add `--config-dir` (so `HotwordStackManager` / `overlay.py` load hotwords, `airport_coords.csv`, and `airport_runways.csv` outside a git checkout instead of falling back to `Path.cwd()`); (3) fix `shared.py` Strategy 1 module path (`atcaption.postprocess` vs `atcaption.postprocess.__init__`) and verify/test Strategy 2 isolated loading of the multi-file `atcaption.postprocess` subpackage (`test_shared.py`) | §12.1–§12.4, Q13 | Running `atcaption-daemon` from an installed venv outside the git repo resolves `--config-dir` + `--atcaption-src` cleanly (`postprocess` Strategy 2 green in `test_shared.py`) |
+| P4.9 | **P1 (Code)** | **Pi 5 runtime & tooling readiness:** (1) expose `--crispasr-threads` / `ServerSpec.threads` (`stt/supervisor.py`, `launch.py`, `__main__.py`) for cores `0–2` tuning alongside `gen_gdl90` on core `3`; (2) update `doctor.py` to verify `config/airport_runways.csv` and add a warn-only GDL 90 / Stratux probe; (3) fix `deploy/version.py` `model_version()` regex (`r"atc_(v\d+)"`) so `atc_v8_all_cohere` reports **`v8_all`** instead of `v8` | §11.4, §12.3, §6.4 | `--crispasr-threads` reaches `crispasr --server`, `doctor` verifies `airport_runways.csv` + warns cleanly on absent GDL 90, and `deploy/version.py` emits `v8_all` |
+| P4.1 | **P2 (Verify)** | **Full-stack dev run:** real daemon (file-replay source + synthetic/replayed GDL 90 stream) + real UI over Unix sockets — not the mock | §11.3 | §11.3 procedure works end-to-end on macOS |
+| P4.2 | **P2 (Verify)** | **Measure §6.4 targets on the dev machine:** final ≤ ~4 s per 5 s clip (projected 2–4 s), partial lag < ~2 s, UI event→display < 100 ms; record report — *daemon-side legs already baselined by P2.2 (`daemon/reports/latency-baseline-2026-12-13.md`); remaining: full-stack + UI legs, and the partial question once a streaming-decode decision exists* | §6.4, §11.2 | Numbers recorded; any miss flagged and root-caused before Pi work |
+| P4.4 | **P2 (Verify)** | **Soak test:** multi-hour file-replay session with GDL 90 traffic churn; watch daemon + UI memory, 200-message cap, log cap, reconnect stability | §10 | No leaks/corruption; §10 memory + performance targets hold |
+| P4.10 | **P3 (Polish)** | **Code-comment, sample-version & USB-reconnect polish:** clean up stale `GPS HAT` / `/dev/serial0` / `v7` / `four-layer` docstrings & CLI help strings (`gps.py`, `settings/__init__.py`, `hotwords/stack.py`, `__main__.py`, `stt/__init__.py`, `stt/server_backend.py`); update `mock_backend.dart` (`mock+model-v8_all`), `contract.json` (`updated` + `abc1234+model-v8_all`), and `settings_sheet.dart` (remove stale `"Read-only in P3"` caption); add optional USB serial reconnect loop in `gps.py` (`SerialNmeaFeed`) for standalone NMEA hot-replug resilience | §7.1, §8 | Zero stale code comments/strings; serial NMEA fallback recovers automatically on USB replug |
+| P4.3 | **Done ✅** | **Regression baseline:** store expected transcripts + latency baseline; wire into P2.3 — **done: expected transcripts stored in `daemon/tests/assets/atc/manifest.json` (the P2.3 goldens), latency baseline in `daemon/reports/latency-baseline-2026-12-13.{md,jsonl}`, both consumed by `atcaption-harness regress`** | §11.2 | `harness regress` green on a clean checkout, red on injected text changes — **both directions tested (real-stack pytest: clean tree → exit 0; perturbed golden → exit 1)** |
+| P4.8 | **Done ✅** | **Documentation alignment (2026-12-16):** updated `README.md`, `PRD.md`, `frontend/README.md`, `frontend/daemon/README.md`, `frontend/app/README.md`, and `frontend/REQUIREMENTS.md` to reflect `v8_all`, 5-layer hotwords, tethered 5" HDMI display, Stratux `gen_gdl90` GDL 90 UDP:4000, and current test totals (**418 Python + 79 Dart**) | §1–§15, PRD | Docs across root, daemon, and Flutter UI agree on current architecture, hardware plan, and task list |
 
 ### P5 — Pi packaging & bring-up (§12)
 
 | ID | Task | Ref | Done when |
 | --- | --- | --- | --- |
 | P5.1 | **ARM64 binary early check (do first on hardware):** download `crispasr-linux-arm64.tar.gz` (v0.8.59), run `--server` on the Pi, hotword request, timing | §12.4, §6.1 | Binary runs on Pi; first on-hardware latency evidence recorded (§12.4 risk closed) |
-| P5.2 | **flutter-pi runtime on the Pi:** prebuilt aarch64 release (glibc ≥ 2.34 — Bookworm OK) or source build; render a hello-world bundle; verify DPR handling | §2, §3.5 | UI renders on the DSI panel; #528 jank fix present in the runtime build |
+| P5.2 | **flutter-pi runtime on the Pi:** prebuilt aarch64 release (glibc ≥ 2.34 — Bookworm OK) or source build; render the production bundle on the tethered **5" HDMI capacitive touchscreen** (`800×480` + USB `evdev` touch; 7" optional); verify DPR handling | §2, §3.5 | UI renders on tethered 5" HDMI panel with responsive USB touch; #528 jank fix present in the runtime build |
 | P5.3 | **Daemon dependency audit:** lock daemon deps; verify aarch64/Bookworm wheels or pure-Python paths; venv creation in `install.sh` | §12.4 | Locked deps install cleanly on the Pi |
-| P5.4 | **Staging-artifact builder:** one command on macOS → `dist/` per §12.1 table (model + checksums, crispasr arm64 + `THIRD_PARTY_NOTICES.txt`, daemon, config, ui bundle, fixtures, `install.sh`, `VERSION`) | §12.1 | Artifact builds reproducibly; checksums verified |
-| P5.5 | **`install.sh`:** idempotent (stop → swap → start → verify), OS deps + venv + units + kiosk boot config (autologin, DPMS off), fail-fast checksum verification, `doctor` + smoke test (fixture WAV → transcript event), `--uninstall` (keeps logs/settings) | §12.2 | Freshly imaged SD → one command → working system; re-run upgrades in place; failure leaves no half-installed service |
-| P5.6 | **systemd units:** `atcaption-daemon.service` + `atcaption-ui.service` (`flutter-pi --release`), `Restart=on-failure`, UI ordered after daemon, journald logging | §2, §7, §10 | Both autostart at boot; killing either recovers automatically |
-| P5.7 | **`push.sh` update flow:** build artifact → rsync → ssh `install.sh`; version string visible in **Settings → Diagnostics** + `doctor` | §12.3 | Field update is one command from the dev machine |
+| P5.4 | **Staging-artifact builder:** one command on macOS → `dist/` per §12.1 table (model + checksums, crispasr arm64 + `THIRD_PARTY_NOTICES.txt`, daemon, config incl. `airport_coords.csv` + `airport_runways.csv`, ui bundle, `stratux/` config/udev/drop-in templates, fixtures, `install.sh`, `VERSION`) | §12.1 | Artifact builds reproducibly; checksums verified |
+| P5.5 | **`install.sh`:** idempotent (stop → swap → start → verify), OS deps + venv + units + kiosk boot config (autologin, DPMS off, `usb_max_current_enable=1`), optional `--with-stratux` internal `gen_gdl90` + `dump1090` install (Wi-Fi AP/`hostapd`/`dnsmasq` and GPIO AHRS disabled, GDL 90 on `127.0.0.1:4000`, `udev` USB rules, client Wi-Fi preserved), fail-fast checksum verification, `doctor` (warns-only on missing/stopped `gen_gdl90` or radios) + smoke test (fixture WAV → transcript event), `--uninstall` (keeps logs/settings) | §12.2 | Freshly imaged SD → one command → working system (with or without `--with-stratux`); re-run upgrades in place; failure leaves no half-installed service |
+| P5.6 | **systemd units:** `atcaption-daemon.service` (`CPUAffinity=0 1 2`, `Nice=-5`) + `atcaption-ui.service` (`flutter-pi --release`), optional `stratux.service` core-3 drop-in (`CPUAffinity=3`, `Nice=10`), `Restart=on-failure`, UI ordered after daemon, journald logging | §2, §7, §10 | Core services autostart at boot and recover automatically on kill; `gen_gdl90` stays isolated on core 3 |
+| P5.7 | **`push.sh` update flow:** build artifact → rsync → ssh `install.sh` over regular home/hangar Wi-Fi; version string visible in **Settings → Diagnostics** + `doctor` | §12.3 | Field update is one command from the dev machine without disturbing Stratux OS config |
+| P5.8 | **Internal Stratux `gen_gdl90` hardware bring-up on Pi 5:** validate Crew Dog Stratux GPYes USB GPS, 1090 RTL-SDR, red Stratux v3 978 UATRadio, USB audio, and 5" screen USB touch/power via compact USB hub on 5V/5A PD with Wi-Fi AP & AHRS disabled | §2, §8, §12.4 | `gen_gdl90` streams GDL 90 (`0x00`/`0x0A`/`0x14`) on `127.0.0.1:4000` simultaneously with audio capture; zero undervoltage (`vcgencmd`) and zero SDR RF hum in audio |
 
 ### P6 — Ground tests & hardening (hardware required)
 
@@ -783,11 +807,11 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 | --- | --- | --- | --- |
 | P6.1 | **Audio bring-up:** enumerate + select USB sound card and ADC-capable HAT; input gain; clipping flagging; dropout logging on a live intercom tap | §5 | Both hardware options tested (or one + documented note); clean capture verified |
 | P6.2 | **Squelch calibration:** ambient noise floor at engine-idle/cruise; set default threshold; fix range; implement "calibrate" action if in scope | §4 #6, §6.3 | Gate opens on speech and stays closed on engine noise in realistic recordings |
-| P6.3 | **§6.4 latency validation on Pi 5:** final ≤ ~4 s per 5 s clip; partial cadence; UI event→display < 100 ms; thread-count tuning | §6.4, §11.1 | Measured on hardware; if targets miss → engine/thread revisit per §6.4 note |
+| P6.3 | **§6.4 latency validation on Pi 5:** final ≤ ~4 s per 5 s clip **with Stratux `gen_gdl90` + `dump1090` active on core 3**; partial cadence; UI event→display < 100 ms; thread-count tuning (`crispasr` threads on cores 0–2) | §6.4, §11.1 | Measured on hardware under active GDL 90 load; if targets miss → engine/thread revisit per §6.4 note |
 | P6.4 | **Boot + power-loss:** system usable ≤ ~30 s from power-on; model warm ≤ ~5 s after daemon start; repeated abrupt power-offs → no corruption, no manual intervention | §10, §2 | Checklist passes over ≥ 10 power cycles |
-| P6.5 | **Thermal:** sustained inference with Active Cooler; no throttling | §10 | Soak run shows stable clocks/temps |
-| P6.6 | **Display validation on real panels:** 5" and 7" landscape; touch targets; feed dominance; no raster jank during partials; portrait locked out | §3.5 | Both panels pass on hardware |
-| P6.7 | **GPS HAT integration (when hardware arrives):** NMEA wiring, fix priority, location-source indicator in UI | §8 | Live fix updates the airport overlay |
+| P6.5 | **Thermal & power:** sustained inference + `gen_gdl90` dual 1090/978 radios + GPYes + 5" screen with Active Cooler on 5V/5A PD; no thermal or voltage throttling | §10, §12.4 | Soak run shows stable clocks/temps and `vcgencmd get_throttled == 0x0` |
+| P6.6 | **Display validation on real panels:** tethered **5" HDMI capacitive touch panel** (`800×480` landscape, cable strain/reliability) + optional 7" panel; touch targets; feed dominance; no raster jank during partials; portrait locked out | §3.5, §2 | Primary tethered 5" panel passes on hardware with clean touch + zero raster jank |
+| P6.7 | **Stratux `gen_gdl90` live & fallback shakedown:** verify live GDL 90 ownship fix (`0x0A`) updates airport overlay + live traffic (`0x14`) boosts nearby callsigns; unplugging GPS/SDRs or stopping `stratux.service` (`gen_gdl90`) triggers seamless fallback to manually entered airport code without interrupting live transcription | §8, §4 #2, §10 | Live fix & GDL 90 traffic boost active; killing `stratux.service` falls back smoothly to `MANUAL` airport code with zero lost audio |
 | P6.8 | **Shakedown:** real flight or realistic ATC session; transcript quality spot-check; USB diagnostics export | §9, §1 | Exported logs reviewable; milestone sign-off |
 
 ### Build-time decisions (all resolved — recorded in §14 Q12/Q13)
@@ -809,9 +833,9 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 
 | §13 deliverable | Tasks |
 | --- | --- |
-| 1. `frontend/app/` Flutter project | P3.1–P3.10 (+ P0.1, P0.2) |
-| 2. `frontend/daemon/` capture + inference + IPC | P1.1–P1.13 (+ P0.2, P0.5) |
-| 3. IPC contract as code/docs | P0.3 (+ P1.9, P3.3) |
-| 4. Harness + doctor + `dev.sh` | P2.1–P2.6 |
-| 5. Staging artifact + `install.sh` + `push.sh` | P5.3–P5.7 (+ P2.4, P2.6) |
+| 1. `frontend/app/` Flutter project | P3.1–P3.10, P4.6, P4.10 (+ P0.1, P0.2) |
+| 2. `frontend/daemon/` capture + inference + IPC + optional GDL 90 / Stratux traffic & GPS | P1.1–P1.13, P4.5–P4.7, P4.9–P4.10 (+ P0.2, P0.5) |
+| 3. IPC contract as code/docs | P0.3 (+ P1.9, P3.3, P4.5, P4.10) |
+| 4. Harness + doctor + `dev.sh` | P2.1–P2.6, P4.9 |
+| 5. Staging artifact + `install.sh` + `push.sh` | P5.3–P5.8 (+ P2.4, P2.6, P4.7, P4.9) |
 | 6. Ground-test checklist | P6.1–P6.8 |

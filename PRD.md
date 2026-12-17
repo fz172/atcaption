@@ -1,11 +1,11 @@
 # Product Requirements Document (PRD): ATCaption
 
 **Project:** ATCaption — Cockpit Live ATC Radio Transcriber  
-**Status:** Desktop PoC complete — v7 Cohere model validated on frozen benchmarks; Pi daemon core + test harness built; Flutter UI & Raspberry Pi hardware build pending  
+**Status:** Desktop PoC & Milestone 1 software complete — **`v8_all`** Cohere model shipped; Pi daemon, test harness, and Flutter kiosk UI complete (P0–P3 ✅; 418 daemon + 79 Flutter tests); hardware plan updated to Pi 5 + tethered 5" HDMI display + internal Stratux `gen_gdl90` (GDL 90 UDP:4000) with manual airport fallback; P4–P6 in progress  
 **Target Platform:** Raspberry Pi 5 (Desktop-First PoC on Apple Silicon MacBook M5)  
 **Target Budget:** $250 – $500 USD  
 **Related Docs:** [README.md](README.md) | [LiveATC Data Harnessing Eng Doc](docs/liveatc-data-harnessing.md) | [Pi Frontend Requirements](frontend/REQUIREMENTS.md)  
-**Last Updated:** 2026-12-12
+**Last Updated:** 2026-12-16
 
 ---
 
@@ -38,12 +38,14 @@ General aviation pilots operating in busy airspace (e.g., NorCal Approach, Class
 - Stuck-mic and repetition failure modes are handled at decode time by the **degeneration guard** (repetition-loop truncation, default-on in the CrispASR backend) instead of a hard clip cap.
 
 ### 2.2 Real-Time Offline Speech-to-Text (STT)
-- Transcribe short ATC bursts (typically **2–6 seconds**) locally using the **CrispASR** runtime with **Cohere Transcribe 2 Nano**, fine-tuned on US FAA audio (custom LoRA merged and quantized to GGUF **`q8_0`**, ~481 MB file, ~0.7 GB resident). Current product model: **v7** (license-clean; decision record in §4.3.1).
-- Domain conditioning is **inference-time hotword biasing** (Aho-Corasick logit bias under greedy decoding; swappable per invocation, no retraining), assembled from three vocabulary files:
+- Transcribe short ATC bursts (typically **2–6 seconds**) locally using the **CrispASR** runtime with **Cohere Transcribe 2 Nano**, fine-tuned on US FAA audio (custom LoRA merged and quantized to GGUF **`q8_0`**, ~481 MB file, ~0.7 GB resident). Current product model: **`v8_all`** (1,198 train clips / 79.8 min, LDC-free; supersedes the initial v7 PoC — see [releases/model/README.md](releases/model/README.md) & §4.3.1).
+- Domain conditioning is **inference-time hotword biasing** (Aho-Corasick logit bias under greedy decoding; swappable per invocation, no retraining), assembled by the daemon into a **5-layer hotword stack**:
   1. `config/atc_hotwords.txt` — generic FAA/CTAF phraseology,
   2. `config/aircraft_airlines_hotwords.txt` — ~90 aircraft types + US airline radio callsigns,
-  3. a **location overlay** generated from the device's GPS position by `frontend/tools/find_airports.py` (K nearest airports → spoken names, e.g. `Palo Alto`, `San Martin`).
-- Standardize transcript output to **numeric digits** (`270`, `29.92`, `135.15`, `1200`) rather than spelled-out words via the deterministic, idempotent `--post-normalize` post-processor for instant cockpit scanability.
+  3. a **location overlay** generated from the ownship position (Stratux GDL 90 GPS fix or manual airport-code fallback) via `frontend/tools/find_airports.py` / `atcaption.airports` (K nearest airports → spoken names, e.g. `Palo Alto`, `San Martin`),
+  4. **ownship callsign** (`TAIL`, configured by the pilot),
+  5. **nearby ADS-B traffic callsigns** from the internal Stratux `gen_gdl90` GDL 90 stream (P4.5; omitted cleanly when unavailable).
+- Standardize transcript output to **numeric digits** (`270`, `29.92`, `135.15`, `1200`) rather than spelled-out words via the extensible, pure-stdlib **`atcaption.postprocess`** plugin pipeline (digits, AWOS dew point, and airport runway validation via `config/airport_runways.csv`) for instant cockpit scanability.
 
 ### 2.3 Entity Highlighting & Optional LLM Parsing
 - **MVP (regex pipeline):** Use zero-overhead Python **regular expressions (`regex`)** to detect and color-highlight high-priority items in real time:
@@ -94,21 +96,23 @@ To capture clean VHF radio audio without alternator whine, clipping, or panel im
 3. **USB Audio Interface:** **StarTech.com USB Stereo Audio Adapter** — converts 3.5mm analog line-in to USB digital audio for the Pi 5.
 
 ### 3.4 Cockpit Display
-- **Selected Display:** **Waveshare 7-inch DSI Capacitive Touch Display** (500+ nits recommended across 5"–7" form factors for glare resistance).
-- Connects directly via the Pi 5 **MIPI DSI ribbon cable** for both video and power, freeing USB ports for audio and peripherals.
+- **Selected Display:** **Tethered 5-inch landscape HDMI Capacitive Touch Display** (~800×480 / 1024×600, 500+ nits recommended for glare resistance; UI layout remains responsive up to 7" 1280×800).
+- Connects to the tucked-away Pi 5 box via a flexible **Micro-HDMI → HDMI** video cable + **USB** touch/power cable so the Pi 5 and its Stratux GPS/ADS-B antennas can be placed aside near a window with clear sky view while only the thin 5" screen mounts up front.
 
 ### 3.5 Estimated Bill of Materials (BOM)
 
 | Component | MVP (CrispASR on CPU) | Expanded (+ AI HAT+ 2) | Notes |
 | :--- | :---: | :---: | :--- |
-| Raspberry Pi 5 (8GB) + Active Cooler | Included | Included | Core compute & thermal management |
-| Waveshare 7" DSI Capacitive Touch Display | Included | Included | MIPI DSI video + power |
+| Raspberry Pi 5 (8GB) + Active Cooler (+ RTC cell) | Included | Included | Core compute, RTC & thermal management |
+| Tethered 5" HDMI Capacitive Touch Display | Included | Included | Micro-HDMI video + USB `evdev` touch/power; Pi tucked aside |
+| Compact 4-port USB Hub + Micro-HDMI / USB Cables | Included | Included | Connects 5 USB peripherals across 4 Pi 5 USB-A ports |
+| Reused Crew Dog Stratux USB Sensors (GPYes + 1090 SDR + v3 978 UATRadio) | Reused ($0) | Reused ($0) | Internal `gen_gdl90` GDL 90 UDP:4000 feed (no Wi-Fi AP/EFB/AHRS, no GPS HAT) |
 | Wirenest Aviation 3.5mm Recording Adapter | Included | Included | Inline PJ-055/PJ-068 tap |
 | Kopul GLI-35 Ground Loop Isolator | Included | Included | Strips alternator/avionics hum |
 | StarTech.com USB Stereo Audio Adapter | Included | Included | Analog 3.5mm to USB capture |
-| MicroSD Card, DSI/USB-C Cables, Case/Mount | Included | Included | High-endurance SD + USB-C PD cable |
+| High-Endurance MicroSD Card, 5V/5A USB-C PD Supply, Case/Mount | Included | Included | Sized for Pi 5 + radios + screen |
 | Raspberry Pi AI HAT+ 2 (Hailo-10H, 8GB) | *Deferred* | Included (~$200) | Required only for concurrent LLM / NPU offload |
-| **Estimated Total** | **~$235 – $280** | **~$435 – $480** | Within $250 – $500 target budget |
+| **Estimated Total** | **~$245 – $300** | **~$445 – $500** | Within $250 – $500 target budget |
 
 ---
 
@@ -120,13 +124,13 @@ To capture clean VHF radio audio without alternator whine, clipping, or panel im
 flowchart LR
     A["Headset Tap (3.5mm)"] --> B["Kopul GLI-35 Isolator"]
     B --> C["StarTech USB Audio (16kHz Mono)"]
-    C --> D["CrispASR Runtime<br/>(Cohere Nano v7 LoRA, GGUF q8_0,<br/>greedy decode)"]
-    GPS["Device GPS Position"] -.->|"find_airports.py overlay"| D
-    HW["Hotword Files<br/>(generic + aircraft/airlines + airport overlay)"] -.-> D
-    D --> E["Degeneration Guard + Post-Normalize"]
-    E --> F["Python Regex Highlighter"]
-    F -.->|"Optional Future Stage"| G["Local 3B LLM (Qwen/Llama/Phi)"]
-    F --> H["Cockpit Kiosk UI (Flutter / flutter-pi)"]
+    C --> D["CrispASR Server Runtime<br/>(Cohere Nano v8_all LoRA, GGUF q8_0,<br/>greedy decode)"]
+    STX["Internal Stratux gen_gdl90<br/>(GDL 90 UDP:4000, fail-open -> manual airport)"] -.->|"GPS + nearby traffic callsigns"| D
+    HW["5-Layer Hotwords<br/>(ATC + airlines + airport + ownship + GDL 90 traffic)"] -.-> D
+    D --> E["Degeneration Guard + Plugin Post-Process (+ runways)"]
+    E --> F["Flutter UI Regex Highlighter<br/>(Cockpit Kiosk / flutter-pi)"]
+    E -.->|"Optional Future Stage"| G["Local 3B LLM (Qwen/Llama/Phi)"]
+    F --> H["Tethered 5in HDMI Touch Display"]
     G -.-> H
 ```
 
@@ -213,8 +217,8 @@ Measured on the two frozen benchmarks — KPAO (LiveATC tower/ground, 20 clips) 
 ### Objective
 Validate US FAA transcription quality and latency on a **MacBook M5** using the **exact quantized GGUF weights** intended for the Raspberry Pi 5 *before* purchasing hardware or building the UI.
 
-### Status: desktop validation COMPLETE (v7, 2026-12)
-Executed against the frozen KPAO/E16 benchmarks and the 266-clip v5-test split with the CrispASR runtime; the Pi 5 hardware build (Milestone 2) is the remaining gate.
+### Status: desktop validation COMPLETE (v7 PoC exit criteria; `v8_all` shipped 2026-12)
+Executed against the frozen KPAO/E16 benchmarks and the 266-clip v5-test split with the CrispASR runtime; **`v8_all`** subsequently shipped (see [releases/model/README.md](releases/model/README.md): **E16 WER 6.7% / 100.0% callsigns**, **KPAO WER 32.8% / 45.5% callsigns**). Physical Pi 5 hardware bring-up (Milestone 2) is the next hardware gate.
 
 ### Execution Phases (as executed)
 1. **Phase 1 — Collect & Prepare Dataset:** LiveATC archives + cockpit intercom recordings → Silero VAD slicing → jeffreysuu teacher drafts → human audit → normalized AudioFolder releases (v1 → v7; v7 = license-clean, LDC-free).
@@ -235,20 +239,20 @@ Executed against the frozen KPAO/E16 benchmarks and the 266-clip v5-test split w
 ### Milestone 0 — Desktop PoC & Model Validation ✅ DONE (v7, 2026-12)
 - LiveATC dataset slicing/auto-labeling pipeline built and exercised (releases v1 → v7); Cohere Transcribe 2 Nano LoRA trained on MacBook M5, exported to GGUF `q8_0`; validated on frozen KPAO/E16 benchmarks (decision record §4.3.1). The original `whisper-small.en` + `Q5_1` scope was superseded by the measured Cohere bake-off; exit-criteria status in §5.
 
-### Milestone 1 — Desktop Live-Caption UI & Regex Parser
-- Build the high-contrast cockpit kiosk UI (Flutter app in `frontend/app/` backed by `frontend/daemon/` over Unix-socket IPC; see [frontend/REQUIREMENTS.md](frontend/REQUIREMENTS.md)) on macOS.
-- Implement Python `regex` entity highlighting for tail numbers, altitudes, headings, runways, squawks, and frequencies.
-- Add hotword profile management (generic + aircraft/airline lists + GPS-generated airport overlays via `frontend/tools/find_airports.py`) and day/night themes; test against live and archived LiveATC streams.
+### Milestone 1 — Desktop Live-Caption UI & Regex Highlighter ✅ DONE (2026-12-15)
+- High-contrast cockpit kiosk UI built (`frontend/app/` backed by `frontend/daemon/` over Unix-socket IPC; P0–P3 complete in [frontend/REQUIREMENTS.md](frontend/REQUIREMENTS.md); **418 Python + 79 Dart tests** green, `pi5-64` ARM64 cross-build verified).
+- Implemented Dart `regex` entity highlighting (`transcript_highlighter.dart`) for tail numbers, altitudes, headings, runways, squawks, frequencies, and altimeter settings, plus queue-drop warning cards and auto-scroll.
+- Added unified daemon hotword management (generic + aircraft/airline lists + airport overlays via `atcaption.airports`, ownship callsign layer, and extensible `atcaption.postprocess` plugin pipeline + runway data); remaining Mac integration work (`P4`, incl. Stratux GDL 90 `0x00`/`0x0A`/`0x14` + 5th traffic hotword layer) is tracked in [frontend/REQUIREMENTS.md](frontend/REQUIREMENTS.md) §15.
 
 ### Milestone 2 — Raspberry Pi 5 Hardware Bring-Up & Ground Test
-- Procure and assemble the MVP BOM: Raspberry Pi 5 (8GB) + Active Cooler, Waveshare 7" DSI display, Wirenest 3.5mm adapter, Kopul GLI-35 isolator, and StarTech USB audio adapter.
-- Port the CrispASR (Linux ARM64 CPU build) + hotword + UI stack to Raspberry Pi OS 64-bit.
-- Verify on-device performance targets: **~2–4 s** transcription per 5 s clip (projected; unverified on physical hardware), thermal stability under sustained load, and clean 5V/5A USB-C PD power behavior.
-- Conduct in-aircraft **ground engine-run test** to verify zero alternator whine, zero audio clipping, and zero headset impedance/volume degradation.
+- Procure and assemble the BOM: Raspberry Pi 5 (8GB) + Active Cooler + RTC cell, tethered **5" HDMI capacitive touch display** + compact USB hub, reused Crew Dog Stratux USB sensors (GPYes GPS, 1090 SDR, red v3 978 UATRadio), Wirenest 3.5mm adapter, Kopul GLI-35 isolator, and StarTech USB audio adapter.
+- Deploy CrispASR (Linux ARM64 CPU build) + `atcaption-daemon` + `flutter-pi` + internal-only Stratux `gen_gdl90` (GDL 90 UDP:4000, no Wi-Fi AP/EFB/AHRS, manual airport-code fallback) on Raspberry Pi OS Lite 64-bit (`P5`).
+- Verify on-device performance targets: **~2–4 s** transcription per 5 s clip (measured alongside `gen_gdl90` on core 3), thermal stability under sustained load, and clean 5V/5A USB-C PD power behavior.
+- Conduct in-aircraft **ground engine-run test** to verify zero alternator whine, zero audio clipping, zero headset impedance/volume degradation, live GDL 90 GPS/traffic updates, and seamless manual airport fallback (`P6`).
 
 ### Milestone 3 — Cockpit Enclosure, Flight Testing & Real-Audio Fine-Tuning
-- Design/build a compact cockpit-mountable enclosure with passive/active cooling airflow and a sunlight glare hood.
-- Record real in-flight headset-tap audio (with pilot consent/safety pilot) and expand the training dataset toward **5–10 hours** (v7 stands at 67.5 min) to adapt to genuine cockpit intercom acoustics and engine noise; keep every release license-clean (no LDC material).
+- Design/build a compact cockpit-mountable enclosure for the tucked-away Pi 5 + Stratux antennas with active cooling airflow, plus a mount + sunlight glare hood for the tethered 5" HDMI screen.
+- Record real in-flight headset-tap audio (with pilot consent/safety pilot) and expand the training dataset toward **5–10 hours** (`v8_all` stands at **79.8 min**) to adapt to genuine cockpit intercom acoustics and engine noise; keep every release license-clean (no LDC material).
 - Iterate on typography, contrast, and touch ergonomics based on VFR/IFR flight-test feedback.
 
 ### Milestone 4 — Optional AI HAT+ 2 & Smart Cockpit Extensions
@@ -281,5 +285,5 @@ Executed against the frozen KPAO/E16 benchmarks and the 266-clip v5-test split w
 ### Open Decisions for Preparation Phase
 1. **Cockpit Power Verification:** Confirm whether the target aircraft's built-in USB-C PD port supports **5V/5A (27W)** required for full-power Pi 5 operation.
 2. **Headset Connector Type:** Confirm all target seats use dual-plug **PJ-055/PJ-068** (vs. LEMO 6-pin powered connectors requiring a different tap).
-3. **Display Size & Mounting:** Select **5-inch vs. 7-inch** DSI screen based on yoke/panel/glareshield clearance.
+3. **Display Size & Mounting (Resolved 2026-12-16):** Selected a **tethered 5-inch landscape HDMI capacitive touchscreen** so the Pi 5 + Stratux radio box can sit tucked aside near a window while only the compact display mounts up front ([frontend/REQUIREMENTS.md](frontend/REQUIREMENTS.md) Q15).
 4. **UI Framework (Resolved):** **Flutter (`flutter-pi`)** selected over PyQt6 and Chromium `--kiosk` so macOS dev and Pi ARM64 deployment share one codebase ([frontend/REQUIREMENTS.md](frontend/REQUIREMENTS.md) §1–§2).

@@ -20,7 +20,7 @@ Flutter, check the flutterpi_tool changelog first (§2).
 ```sh
 # from this directory (fvm picks the pinned SDK from .fvmrc)
 fvm flutter pub get
-fvm flutter test                 # 68 Dart tests: IPC contract, Unix socket client, highlighter, squelch, responsive UI
+fvm flutter test                 # 79 Dart tests: IPC contract, Unix socket client, highlighter, squelch, drop warnings, auto-scroll, responsive UI
 fvm flutter analyze
 fvm flutter run -d macos         # connects to daemon Unix socket (or --dart-define=ATCAPTION_MOCK=true for standalone mock)
 
@@ -48,8 +48,8 @@ lib/
   theme/
     tokens.dart                dark cockpit design tokens (§3.3)
   ui/
-    cockpit_screen.dart        header, recovery banner, transcript feed, bottom bar
-    message_card.dart          UTC card, ownship badge, LIVE STREAM border
+    cockpit_screen.dart        header, recovery banner, auto-scrolling transcript feed, bottom bar
+    message_card.dart          UTC card, ownship badge, LIVE STREAM border, PROCESSING BLOCKED drop warnings
     transcript_highlighter.dart regex entity highlighter + UTC formatter
     settings_sheet.dart        Cockpit (6 settings) + Diagnostics tabs
     qwerty_keyboard.dart       in-app touch QWERTY keyboard (+ physical keyboard support)
@@ -68,6 +68,6 @@ test/
 - **No pub.dev plugins with native code** — flutter-pi only supports
   embedder-implemented plugins. IPC = pure `dart:io` Unix sockets; prefs =
   `dart:io` JSON files (never `shared_preferences`).
-- **Landscape only**, 5"–7" panels (800×480 worst case; DPR must not be
+- **Landscape only**, 5"–7" panels (primary target: tethered 5" HDMI 800×480 capacitive touch; DPR must not be
   assumed 1.0 — §3.5).
 - Zero third-party dependencies unless explicitly justified.

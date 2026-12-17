@@ -35,16 +35,17 @@ src/atcaption_daemon/
                        ALSA/VERSION; injectable DoctorConfig, exit 0/1
   latency.py           per-utterance latency rows + §6.4 reporting (P2.2)
   diaglog.py           DiagnosticRecorder (§9): WAV segments + transcripts/events JSONL
-  gps.py               NMEA parsing/validity + serial/file/list feeds, churn rule (§8)
+  gps.py               NMEA parsing/validity + serial/file/list feeds, churn rule
+                       (standalone fallback; GDL 90 UDP:4000 primary planned in P4.5, §8)
   ipc/contract.py      wire contract (§7.1) — mirror of frontend/ipc/contract.json
   ipc/server.py        Unix-socket IPC server (§7)
   audio/               AudioSource seam (§7.3): base, wav_io, file_replay, alsa
                        (arecord subprocess, Pi), gate (energy gate, §6.3)
   stt/                 supervisor.py (crispasr --server lifecycle, §6.1) +
                        server_backend.py (POST /inference client, per-request hotwords)
-  hotwords/            overlay.py (airport overlay generator, §8/P1.6) +
-                       stack.py (four-layer hotword stack manager, §8/P1.5)
-  pipeline/            output.py (§6.5: guard → post-normalize, B4 partial/final split)
+  hotwords/            overlay.py (airport overlay + runway lookup, §8/P1.6) +
+                       stack.py (four-layer hotword stack; extending to 5-layer with GDL 90 traffic in P4.5)
+  pipeline/            output.py (§6.5: guard → extensible postprocess plugin pipeline + runway data, B4 partial/final split)
   settings/            unified daemon settings store (§7.2/B1: atomic JSON, corrupt→defaults)
 tests/                 pytest suites (contract, shared, audio, gate, stt, hotwords,
                        pipeline, settings, runtime, IPC, diaglog, gps, alsa, harness,
@@ -111,6 +112,8 @@ injected changes; `--update` re-baselines goldens), and the environment
 self-check (`atcaption doctor`: 9 checks, exit 0 on macOS; every fail path
 proven by synthetic broken environments), the full-stack dev launcher
 (repo-root `../../dev.sh`), and the post-install smoke fixture
-(`../fixtures/atc_smoke.wav`, byte-exact golden via the daemon path).
-**366 tests green.**
-Next: P3 Flutter UI.
+(`../fixtures/atc_smoke.wav`, byte-exact golden via the daemon path), plus the
+extensible `atcaption.postprocess` + runway plugin wiring (`config/airport_runways.csv`),
+`v8_all` regression baselines, and `queue_depth`/`queue_capacity`/`queue_dropped` IPC telemetry.
+**418 tests green.**
+Next: P4 (Stratux `gen_gdl90` GDL 90 UDP:4000 listener + 5th traffic hotword layer, live sensor-edge `State` push fix, and production CLI/`shared.py`/`doctor`/`version.py` readiness fixes).
