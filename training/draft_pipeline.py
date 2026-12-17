@@ -19,6 +19,7 @@ import os
 import shutil
 import socket
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -487,6 +488,7 @@ class CrispAsrServerClient:
         self._timeout = timeout_sec
         self._port = 0
         self._proc: subprocess.Popen[bytes] | None = None
+        self._stderr_file: Any = None
         self._conn: http.client.HTTPConnection | None = None
 
     def __enter__(self) -> CrispAsrServerClient:
@@ -507,17 +509,21 @@ class CrispAsrServerClient:
         ]
         if self._threads:
             cmd.extend(["-t", str(self._threads)])
+        self._stderr_file = tempfile.TemporaryFile()
         self._proc = subprocess.Popen(
             cmd,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
+            stderr=self._stderr_file,
         )
         deadline = time.monotonic() + 120.0
         health_url = f"http://127.0.0.1:{self._port}/health"
         while time.monotonic() < deadline:
             if self._proc.poll() is not None:
-                stderr = self._proc.stderr.read().decode("utf-8", "replace") if self._proc.stderr else ""
-                raise RuntimeError(f"crispasr --server exited early ({self._proc.returncode}): {stderr[-500:]}")
+                rc = self._proc.returncode
+                self._stderr_file.seek(0)
+                stderr = self._stderr_file.read().decode("utf-8", "replace")
+                self.__exit__(None, None, None)
+                raise RuntimeError(f"crispasr --server exited early ({rc}): {stderr[-500:]}")
             try:
                 with urllib.request.urlopen(health_url, timeout=1.5) as resp:
                     doc = json.loads(resp.read().decode("utf-8"))
@@ -544,9 +550,13 @@ class CrispAsrServerClient:
                 except subprocess.TimeoutExpired:
                     self._proc.kill()
                     self._proc.wait()
-            if self._proc.stderr is not None:
-                self._proc.stderr.close()
             self._proc = None
+        if self._stderr_file is not None:
+            try:
+                self._stderr_file.close()
+            except OSError:
+                pass
+            self._stderr_file = None
 
     def transcribe_wav(
         self,
@@ -618,14 +628,26 @@ class CrispAsrServerClient:
         return guarded, latency, float(dur or 0.0), truncated
 
 
-def _clip_epoch_utc(row: dict[str, str]) -> float | None:
+def _clip_epoch_utc(
+    row: dict[str, str],
+    *,
+    default_start_epoch: float | None = None,
+) -> float | None:
     rdate = (row.get("recording_date") or "").strip()
     ut = (row.get("utc_time") or "").strip().rstrip("Z")
-    if not rdate or rdate.upper() == "UNKNOWN" or len(ut) < 4 or not ut[:4].isdigit():
-        return None
-    try:
-        base = datetime.fromisoformat(f"{rdate}T{ut[:2]}:{ut[2:4]}:00+00:00").astimezone(timezone.utc).timestamp()
-    except ValueError:
+    base: float | None = None
+    if rdate and rdate.upper() != "UNKNOWN" and len(ut) >= 4 and ut[:4].isdigit():
+        try:
+            base = (
+                datetime.fromisoformat(f"{rdate}T{ut[:2]}:{ut[2:4]}:00+00:00")
+                .astimezone(timezone.utc)
+                .timestamp()
+            )
+        except ValueError:
+            base = None
+    if base is None:
+        base = default_start_epoch
+    if base is None:
         return None
     return base + float(row.get("start_ms") or 0.0) / 1000.0
 
@@ -664,6 +686,7 @@ def run_crispasr_draft_transcription(
     hotwords_boost: float = DEFAULT_HOTWORD_BOOST,
     use_hotwords: bool = True,
     default_airport: str | None = None,
+    default_utc_start: str | None = None,
     adsb_files: Sequence[Path] = (),
     post_format: str = "training",
     client_factory: type[CrispAsrServerClient] | Any = CrispAsrServerClient,
@@ -725,6 +748,12 @@ def run_crispasr_draft_transcription(
         for hp in hotwords_files:
             explicit_phrases.extend(_parse_hotword_file(Path(hp)))
     explicit_hw = _dedup(explicit_phrases)
+
+    default_start_epoch: float | None = None
+    if default_utc_start:
+        from training.adsb import parse_utc_timestamp
+
+        default_start_epoch = parse_utc_timestamp(default_utc_start)
 
     adsb_index = TrainingAdsbIndex(adsb_files)
     pipe, pp_mode = _build_postprocess_pipeline(post_format)
@@ -804,7 +833,7 @@ def run_crispasr_draft_transcription(
                         hotwords_boost=hw_ctx.boost if hw_ctx.hotwords else None,
                     )
 
-                    t_ep = _clip_epoch_utc(row)
+                    t_ep = _clip_epoch_utc(row, default_start_epoch=default_start_epoch)
                     now_ts = t_ep if t_ep is not None else float(row.get("start_ms") or 0.0) / 1000.0
                     adsb_cs = adsb_index.active_callsigns(
                         t_center=t_ep,

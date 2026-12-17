@@ -89,6 +89,7 @@ def _cmd_transcribe(args: argparse.Namespace) -> None:
             hotwords_boost=args.hotwords_boost,
             use_hotwords=not args.no_hotwords,
             default_airport=args.default_airport,
+            default_utc_start=args.default_utc_start,
             adsb_files=args.adsb or (),
             post_format=eff_post_format,
         )
@@ -128,6 +129,12 @@ def _cmd_transcribe(args: argparse.Namespace) -> None:
         prompt=args.prompt,
         post_normalize=args.post_normalize,
     )
+
+
+def _cmd_fetch_adsb(args: argparse.Namespace) -> None:
+    from training.adsb import run_fetch_adsb
+
+    run_fetch_adsb(args)
 
 
 def _cmd_captions(args: argparse.Namespace) -> None:
@@ -410,6 +417,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="Disable automatic 5-layer hotword injection for crispasr")
     p_tr.add_argument("--default-airport", type=str, default=None,
                       help="Fallback airport code (e.g. KE16) for clips whose manifest airport is UNKNOWN")
+    p_tr.add_argument("--default-utc-start", type=str, default=None,
+                      help="Fallback ISO-8601 UTC start timestamp for cockpit clips with UNKNOWN date/time (enables --adsb matching)")
     p_tr.add_argument("--adsb", type=Path, action="append", default=None,
                       help="Optional adsblol trace JSON file(s) for historical ADS-B callsign repair")
     p_tr.add_argument("--post-format", choices=("training", "display", "eval", "none"), default=None,
@@ -419,6 +428,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_tr.add_argument("--no-post-normalize", action="store_true",
                       help="Skip post-processing for crispasr (normalized_transcription = cleaned raw draft)")
     p_tr.set_defaults(func=_cmd_transcribe)
+
+    # fetch-adsb
+    from training.adsb import add_fetch_adsb_arguments
+
+    p_adsb = subparsers.add_parser(
+        "fetch-adsb",
+        help="Fetch and filter historical ADS-B traffic from adsblol/globe_history for training",
+    )
+    add_fetch_adsb_arguments(p_adsb)
+    p_adsb.set_defaults(func=_cmd_fetch_adsb)
 
     # captions
     p_cap = subparsers.add_parser(

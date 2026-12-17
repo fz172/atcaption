@@ -18,9 +18,11 @@ model decision record is PRD §4.3.1.
 ```
 training/
 ├── pyproject.toml        # atcaption-training distribution (console script: atcaption-train)
-├── cli.py                # atcaption-train CLI: segment/transcribe/captions/compare/package/
-│                         #   audit/eval/train/export/benchmark
+├── cli.py                # atcaption-train CLI: segment/fetch-adsb/transcribe/captions/compare/
+│                         #   package/audit/eval/train/export/benchmark
 ├── __main__.py           # `python -m training ...` alternative entry point
+├── adsb.py               # Historical ADS-B trace fetcher + spacetime/altitude filtering
+├── draft_pipeline.py     # Latest-release CrispASR draft pipeline (hotwords, ADS-B, PP)
 ├── train.py              # LoRA training + merge + export (Whisper & Cohere families)
 ├── export.py             # merged HF -> GGML/Q5_1/CT2 (Whisper) or CrispASR GGUF (Cohere)
 ├── packager.py           # session-isolated Hugging Face AudioFolder packaging + QA
@@ -32,6 +34,7 @@ training/
 │                         #   Moonshine, Gemini, Cohere-HF) + create_teacher_transcriber
 │                         #   factory; crispasr delegates to the shared package.
 └── scripts/
+    ├── fetch_adsb.py            # Standalone wrapper for `atcaption-train fetch-adsb`
     ├── run_backend_eval.py      # frozen-benchmark eval, minimal-dependency runner
     ├── rescore_pred.py          # re-score a pred CSV: frozen (raw) or ATC-harmonized
     ├── compare_benchmarks.py    # markdown comparison table across baseline JSONs
@@ -109,19 +112,59 @@ uv run atcaption-train segment \
   --max-clip-sec 30.0
 ```
 
+### Step 2b (Optional): Pull Historical ADS-B Traffic (`atcaption-train fetch-adsb`)
+Downloads and filters historical ADS-B traces from the public `adsblol/globe_history_<YYYY>` daily archives on GitHub (no API key required; daily archives publish after UTC midnight) into a compact JSON cache for `atcaption-train transcribe --adsb`. Archives are streamed directly through `curl` + `tarfile` with zero raw extraction to disk, deduplicating across multi-airport / multi-day queries so each daily tar archive is streamed once.
+
+**What it filters to keep the cache compact and relevant for ATC callsign repair:**
+- **Location & time:** Within `--radius-nm` (default `20` nm) of each airport in `config/airport_coords.csv` (or explicit `--lat`/`--lon`) during the recording window `± --pad-min` (default `10` min).
+- **Altitude ceiling:** Drops targets strictly above `--max-alt-ft` (default `18000` ft MSL — excludes Class A cruise overflights that crowd the 30-callsign hotlist; pass `--max-alt-ft 0` for enroute/Center audio).
+- **Identifiable tracks only:** Drops anonymous ADS-B targets with neither a `flight` callsign nor tail `reg`, and downsamples track points to `--sample-interval-sec` (default `15` s).
+
+```bash
+# 1. Batch mode: derive all (airport, date) windows automatically from segments_manifest.csv
+#    (streams each UTC day once; writes training/staging/dec11_2026_batch/adsb_traces.json)
+uv run atcaption-train fetch-adsb \
+  --manifest training/staging/dec11_2026_batch/segments_manifest.csv
+
+# 2. Single LiveATC recording (infers airport, UTC start, and duration from filename/audio)
+uv run atcaption-train fetch-adsb \
+  --audio training/raw/KPAO2-Twr-Dec-07-2026-1600Z.mp3 \
+  --out training/staging/adsb_kpao_20261207.json
+
+# 3. Single airport code (or --lat/--lon) + explicit UTC window
+uv run atcaption-train fetch-adsb \
+  --airport KE16 \
+  --utc-start 2026-12-14T19:00:00Z \
+  --duration-min 60 \
+  --out training/staging/adsb_ke16_20261214.json
+
+# 4. Include cockpit recordings whose manifest rows have UNKNOWN airport / date / time
+uv run atcaption-train fetch-adsb \
+  --manifest training/staging/cockpit/segments_manifest.csv \
+  --default-airport KE16 \
+  --default-utc-start 2026-12-12T18:42:00Z
+
+# Or run the standalone script wrapper directly:
+uv run python training/scripts/fetch_adsb.py \
+  --lat 37.0816 --lon -121.5970 --utc-start 2026-12-14T19:00:00Z --utc-end 2026-12-14T20:00:00Z \
+  --out training/staging/adsb_e16.json
+```
+
 ### Step 3: Generate Draft Transcripts (`atcaption-train transcribe`)
-Defaults to the **latest released CrispASR model** (`releases/model/model-q8_0.gguf`, reading metadata from `releases/model/train_summary.json`) served persistently over HTTP with per-airport 5-layer hotwords from `config/`, chronological rolling session callsign memory, optional historical `--adsb` traces, and training-compatible post-processing (`--post-format training`, disabling `callsign_taxiway_compact` and `altimeter_format`). Output CSVs flush per clip so interrupted runs can resume with `--resume`.
+Defaults to the **latest released CrispASR model** (`releases/model/model-q8_0.gguf`, reading metadata from `releases/model/train_summary.json`) served persistently over HTTP with per-airport 5-layer hotwords from `config/`, chronological rolling session callsign memory, optional historical `--adsb` traces (from Step 2b), and training-compatible post-processing (`--post-format training`, disabling `callsign_taxiway_compact` and `altimeter_format`). Output CSVs flush per clip so interrupted runs can resume with `--resume`.
 
 ```bash
 # Default: latest released CrispASR model + config/ 5-layer hotwords + training post-processing
 uv run atcaption-train transcribe \
   --manifest training/staging/dec11_2026_batch/segments_manifest.csv
 
-# With historical ADS-B traces + fallback airport for cockpit recordings (airport=UNKNOWN)
+# With optional historical ADS-B traces from Step 2b
+# (+ --default-airport / --default-utc-start if cockpit rows have UNKNOWN metadata)
 uv run atcaption-train transcribe \
   --manifest training/staging/dec11_2026_batch/segments_manifest.csv \
   --default-airport KE16 \
-  --adsb path/to/adsb_traces.json \
+  --default-utc-start 2026-12-12T18:42:00Z \
+  --adsb training/staging/dec11_2026_batch/adsb_traces.json \
   --out training/staging/dec11_2026_batch/drafts/v8_all_dec11.csv
 
 # Optional secondary comparison backend (e.g., faster-whisper ATC model for --compare-csv)

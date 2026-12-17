@@ -32,8 +32,10 @@ atcaption/
 │       └── crispasr_backend.py             # CrispASR GGUF CLI backend (product path; hotwords + guard)
 ├── training/                               # TRAINING-ONLY distribution `atcaption-training` (dev-time; see training/README.md)
 │   ├── pyproject.toml                      # Second installable package; console script `atcaption-train`
-│   ├── cli.py                              # Dev CLI (`atcaption-train`): segment/transcribe/captions/compare/package/audit/eval/train/export/benchmark
+│   ├── cli.py                              # Dev CLI (`atcaption-train`): segment/fetch-adsb/transcribe/captions/compare/package/audit/eval/train/export/benchmark
 │   ├── __main__.py                         # `python -m training` alternative entry point
+│   ├── adsb.py                             # Historical ADS-B trace fetcher (adsblol) + filtering
+│   ├── draft_pipeline.py                   # Latest-release CrispASR draft pipeline (hotwords, ADS-B, PP)
 │   ├── train.py                            # Apple Silicon MPS FP32 LoRA training & merging (Whisper + Cohere)
 │   ├── export.py                           # Merged HF -> GGML/Q5_1/CT2 (Whisper) or CrispASR GGUF (Cohere)
 │   ├── packager.py                         # Session-isolated Hugging Face AudioFolder packager
@@ -43,6 +45,7 @@ atcaption/
 │   ├── audit.py                            # Local browser audio/transcript audit server
 │   ├── transcribers/                       # Teacher/eval backends (faster-whisper, whisper.cpp, Moonshine, Gemini, Cohere-HF)
 │   ├── scripts/
+│   │   ├── fetch_adsb.py                   # Historical ADS-B trace fetcher for training CLI/scripts
 │   │   ├── run_backend_eval.py             # Standalone eval runner for lean inference venvs
 │   │   ├── rescore_pred.py                 # Re-score a pred CSV raw (frozen) or ATC-harmonized
 │   │   ├── compare_benchmarks.py           # Markdown comparison table across baseline JSONs

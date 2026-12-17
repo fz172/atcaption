@@ -188,3 +188,61 @@ def test_run_crispasr_draft_transcription_training_format_end_to_end(tmp_path):
     assert "30.18" not in norm
     assert "Yankee 2" in norm
     assert "5,000" in norm
+
+
+def test_crispasr_server_client_does_not_deadlock_on_large_stderr(tmp_path):
+    """Server writing >128 KB to stderr must not deadlock (macOS pipe buffer is 64 KB)."""
+    import stat
+    import sys
+    import wave
+
+    from training.draft_pipeline import CrispAsrServerClient
+
+    fake_bin = tmp_path / "fake_crispasr"
+    fake_bin.write_text(
+        f"#!{sys.executable}\n"
+        "import http.server, json, sys\n"
+        "port = int(sys.argv[sys.argv.index('--port') + 1])\n"
+        "if 'crash' in sys.argv:\n"
+        "    sys.stderr.write('boom-startup-error\\n')\n"
+        "    sys.stderr.flush()\n"
+        "    sys.exit(2)\n"
+        "sys.stderr.write('S' * 40000 + '\\n')\n"
+        "sys.stderr.flush()\n"
+        "class H(http.server.BaseHTTPRequestHandler):\n"
+        "    def log_message(self, *a): pass\n"
+        "    def do_GET(self):\n"
+        "        body = json.dumps({'status': 'ok'}).encode()\n"
+        "        self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)\n"
+        "    def do_POST(self):\n"
+        "        n = int(self.headers.get('Content-Length', '0'))\n"
+        "        self.rfile.read(n)\n"
+        "        sys.stderr.write('X' * 16000 + '\\n')\n"
+        "        sys.stderr.flush()\n"
+        "        body = json.dumps({'text': 'roger', 'duration': 1.0}).encode()\n"
+        "        self.send_response(200); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)\n"
+        "http.server.HTTPServer(('127.0.0.1', port), H).serve_forever()\n",
+        encoding="utf-8",
+    )
+    fake_bin.chmod(fake_bin.stat().st_mode | stat.S_IEXEC)
+
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"gguf")
+    wav = tmp_path / "clip.wav"
+    with wave.open(str(wav), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x00\x00" * 16000)
+
+    # 10 requests * 16 KB + 40 KB startup = 200 KB stderr (> 3x 64 KB macOS pipe buffer)
+    with CrispAsrServerClient(model, binary=fake_bin, timeout_sec=5.0) as client:
+        for _ in range(10):
+            text, _lat, _dur, _trunc = client.transcribe_wav(wav)
+            assert text == "roger"
+    assert client._stderr_file is None
+
+    # Early-exit stderr is still captured cleanly in RuntimeError
+    with pytest.raises(RuntimeError, match="boom-startup-error"):
+        with CrispAsrServerClient(model, binary=fake_bin, language="crash", timeout_sec=5.0):
+            pass
