@@ -30,6 +30,7 @@ def test_builtin_plugins_auto_discovered_and_sorted():
         "atc_phrase_cleanup",
         "airport_name_repair",
         "adsb_callsign_cleanup",
+        "atc_physics_grammar",
         "frequency_validator",
         "altimeter_format",
         "altitude_format",
@@ -420,3 +421,107 @@ def test_callsign_and_taxiway_compaction_and_guards():
         "Hold short of Runway 14L on Bravo, taxi via Charlie."
     )
     assert pp.expand_compact_display("Taxi Z Y2, J, 2AL.") == "Taxi Zulu Yankee 2, Juliett, 2 Alpha Lima."
+
+
+def test_p413_airline_flight_repair_and_guards():
+    ctx = PostProcessContext(
+        mode="display",
+        nearby_callsigns=("SWA1423", "SWA1226", "UAL512", "DAL1253", "SKW4401"),
+    )
+    assert pp.run_postprocess("Southwest 1428, climb and maintain 5000.", context=ctx) == (
+        "Southwest 1423, climb and maintain 5,000."
+    )
+    assert pp.run_postprocess("Southwest 14 23 turn left heading 270.", context=ctx) == (
+        "Southwest 1423 turn left heading 270."
+    )
+    assert pp.run_postprocess("United 5120 contact departure.", context=ctx) == (
+        "United 512 contact departure."
+    )
+    # FrequencyFormatPlugin must not corrupt airline flight numbers preceded by "Tower"
+    assert pp.run_postprocess("Tower southwest 1226 with you, 30.", context=ctx) == (
+        "Tower Southwest 1226 with you, 30."
+    )
+    # Decimal-split flight numbers recover against live ADS-B while valid VHF frequencies stay safe
+    assert pp.run_postprocess("Have a great day southwest 12.6.", context=ctx) == (
+        "Have a great day Southwest 1226."
+    )
+    assert pp.run_postprocess("Contact Delta 125.35.", context=ctx) == "Contact Delta 125.35."
+    # 5-digit VHF frequencies must still format even if preceded by an airline/NATO word like "Delta"
+    assert pp.run_postprocess("Contact Delta 12535 9WC.", context=ctx) == "Contact Delta 125.35 9WC."
+    # Cross-airline safety: SWA1423 never mutates United
+    assert pp.run_postprocess("United 1428 contact tower.", context=ctx) == (
+        "United 1428 contact tower."
+    )
+    # Ambiguous candidates: leave untouched
+    amb_ctx = PostProcessContext(
+        mode="display",
+        nearby_callsigns=("SWA1423", "SWA1425"),
+    )
+    assert pp.run_postprocess("Southwest 1428 contact tower.", context=amb_ctx) == (
+        "Southwest 1428 contact tower."
+    )
+
+
+def test_p413_guarded_two_digit_runway_repair():
+    ctx = PostProcessContext(
+        mode="display",
+        active_airport="San Martin",
+        nearby_airports=("San Martin", "Frazier Lake"),
+        active_runways=("14", "32"),
+    )
+    assert pp.run_postprocess("San Martin traffic, runway 13 full stop.", context=ctx) == (
+        "San Martin traffic, Runway 14 full stop."
+    )
+    # Runs after AirportNameRepairPlugin (order 55 -> 56) so repaired airport names unlock repair
+    assert pp.run_postprocess("San Martine traffic, runway 13 full stop.", context=ctx) == (
+        "San Martin traffic, Runway 14 full stop."
+    )
+    # Negative guards: shared CTAF without airport name, neighboring airport present, or ambiguous tie
+    assert pp.run_postprocess("Runway 13 full stop.", context=ctx) == "Runway 13 full stop."
+    assert pp.run_postprocess("Frazier Lake traffic, runway 23.", context=ctx) == (
+        "Frazier Lake traffic, Runway 23."
+    )
+    # 12 is edit distance 1 from BOTH 14? Wait: 12 vs 14 (1) and 12 vs 32 (1)!
+    assert pp.run_postprocess("San Martin traffic, runway 12.", context=ctx) == (
+        "San Martin traffic, Runway 12."
+    )
+
+
+def test_p413_prefix_guarded_two_digit_abbreviated_tail():
+    ctx = PostProcessContext(mode="display", nearby_callsigns=("N532SL", "N86P"))
+    assert pp.run_postprocess("Cessna 22 Sierra Lima, cleared to land.", context=ctx) == (
+        "Cessna 32SL, cleared to land."
+    )
+    # 2-digit + 1-letter tails must NOT mutate (KLGB regression guard: N96P vs N86P)
+    assert pp.run_postprocess("Cessna 96 Papa, extend downwind.", context=ctx) == (
+        "Cessna 96P, extend downwind."
+    )
+    # Without a strong prefix cue, 2-digit abbreviated tail is untouched
+    assert pp.run_postprocess("22 Sierra Lima, cleared to land.", context=ctx) == (
+        "22SL, cleared to land."
+    )
+    # Ambiguous two-digit candidates leave untouched
+    amb_ctx = PostProcessContext(mode="display", nearby_callsigns=("N532SL", "N542SL"))
+    assert pp.run_postprocess("Cessna 22 Sierra Lima, cleared to land.", context=amb_ctx) == (
+        "Cessna 22SL, cleared to land."
+    )
+
+
+def test_p413_atc_physics_grammar_headings_squawks_and_altimeters():
+    # Heading zero-padding
+    assert pp.run_postprocess("Turn left heading 60.", mode="display") == "Turn left heading 060."
+    assert pp.run_postprocess("Fly heading 05.", mode="display") == "Fly heading 005."
+    assert pp.run_postprocess("Heading 270 assigned.", mode="display") == "Heading 270 assigned."
+
+    # Mode-A octal squawks
+    assert pp.run_postprocess("Squawk 430 and ident.", mode="display") == "Squawk 0430 and ident."
+    assert pp.run_postprocess("Squawk 12009.", mode="display") == "Squawk 1200."
+    assert pp.run_postprocess("Squawk 81200.", mode="display") == "Squawk 1200."
+    assert pp.run_postprocess("Squawk 12000.", mode="display") == "Squawk 1200."
+    # Impossible non-octal 4-digit squawk must never be guessed
+    assert pp.run_postprocess("Squawk 5182.", mode="display") == "Squawk 5182."
+
+    # Clipped 5-digit altimeters
+    assert pp.run_postprocess("Altimeter 30299.", mode="display") == "Altimeter 30.29."
+    assert pp.run_postprocess("Altimeter 33029.", mode="display") == "Altimeter 30.29."
+    assert pp.run_postprocess("Altimeter 12992.", mode="display") == "Altimeter 29.92."

@@ -11,6 +11,11 @@ _RUNWAY_NUM_RE = re.compile(
     r"|(?:short\s+)?final|departing|clear\s+of)\s+(\d{3,5})([lrc])?\b",
     re.IGNORECASE,
 )
+_RUNWAY_2D_RE = re.compile(
+    r"\b(runway|(?:left|right)\s+(?:base|downwind|crosswind|upwind)"
+    r"|(?:short\s+)?final|departing|clear\s+of)\s+(\d{2})([lrc])?\b",
+    re.IGNORECASE,
+)
 _RUNWAY_TOKEN_RE = re.compile(r"^0*(\d{1,2})([lrc])?$", re.IGNORECASE)
 
 _FACILITY_SPAN_RE = re.compile(
@@ -88,11 +93,11 @@ def _normalize_runway_bases(runways: tuple[str, ...]) -> tuple[str, ...]:
 
 
 class RunwayValidatorPlugin(BasePostProcessor):
-    """Repair impossible 3–5 digit runway numbers using active airport runways."""
+    """Repair impossible 3–5 digit (and airport-guarded 2-digit) runway numbers."""
 
     name = "runway_validator"
     stage = Stage.CONTEXT
-    order = 50
+    order = 56
     modes = frozenset({"display"})
 
     def process(self, text: str, ctx: PostProcessContext) -> str:
@@ -114,7 +119,37 @@ class RunwayValidatorPlugin(BasePostProcessor):
                 return match.group(0)
             return f"{cue} {candidates[0]}{suffix}"
 
-        return _RUNWAY_NUM_RE.sub(_replace, text)
+        cur = _RUNWAY_NUM_RE.sub(_replace, text)
+
+        # Guarded 2-digit repair: fire only when the active airport name is spoken
+        # cleanly and no other nearby airport appears (protects shared CTAF broadcasts).
+        active = " ".join((ctx.active_airport or "").split()).strip()
+        if len(active) < 3:
+            return cur
+        if not re.search(rf"(?<!\w){re.escape(active)}(?!\w)", cur, re.IGNORECASE):
+            return cur
+        active_key = active.casefold()
+        for other in ctx.nearby_airports:
+            other_clean = " ".join(other.split()).strip()
+            if len(other_clean) < 4 or other_clean.casefold() == active_key:
+                continue
+            if re.search(rf"(?<!\w){re.escape(other_clean)}(?!\w)", cur, re.IGNORECASE):
+                return cur
+
+        base_set = set(bases)
+
+        def _replace_2d(match: re.Match[str]) -> str:
+            cue, digits, suffix = match.group(1), match.group(2), match.group(3) or ""
+            obs_num = int(digits)
+            if str(obs_num) in base_set:
+                return match.group(0)
+            obs_2d = f"{obs_num:02d}"
+            cands = [b for b in bases if _levenshtein_chars(obs_2d, f"{int(b):02d}") == 1]
+            if len(cands) != 1:
+                return match.group(0)
+            return f"{cue} {cands[0]}{suffix}"
+
+        return _RUNWAY_2D_RE.sub(_replace_2d, cur)
 
 
 class AirportNameRepairPlugin(BasePostProcessor):

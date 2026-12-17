@@ -95,5 +95,23 @@ void main() {
       expect(byText['Runway 32'], CockpitTokens.primaryAccent);
       expect(spans.map((s) => s.text).join(), text);
     });
+
+    test('highlights octal squawks and 3-digit headings, skips impossible non-octal squawk 5182', () {
+      const text = 'Fly heading 060, squawk 0430, not squawk 5182.';
+      final spans = buildRichTranscriptSpans(
+        text,
+        callsign: '',
+        primaryAccent: CockpitTokens.primaryAccent,
+        alertAccent: CockpitTokens.alertAccent,
+      );
+
+      final styled = spans.where((s) => s.style != null).toList();
+      final byText = {for (final s in styled) s.text!: s.style!.color};
+
+      expect(byText['heading 060'], CockpitTokens.primaryAccent);
+      expect(byText['squawk 0430'], CockpitTokens.primaryAccent);
+      expect(byText.containsKey('squawk 5182'), isFalse);
+      expect(spans.map((s) => s.text).join(), text);
+    });
   });
 }

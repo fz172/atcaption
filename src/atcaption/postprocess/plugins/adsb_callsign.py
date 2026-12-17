@@ -11,8 +11,44 @@ __all__ = [
     "PLUGINS",
     "extract_high_confidence_n_tails",
     "nato_similarity",
+    "parse_airline_callsign",
     "parse_faa_n_tail",
 ]
+
+# US / common ICAO 3-letter airline codes -> (canonical spoken telephony, *aliases)
+_ICAO_AIRLINE_TELEPHONY: dict[str, tuple[str, ...]] = {
+    "SWA": ("Southwest",),
+    "UAL": ("United",),
+    "AAL": ("American",),
+    "DAL": ("Delta",),
+    "ASA": ("Alaska",),
+    "JBU": ("JetBlue", "Jet Blue"),
+    "SKW": ("SkyWest", "Sky West"),
+    "ENY": ("Envoy",),
+    "RPA": ("Brickyard", "Republic"),
+    "JIA": ("Blue Streak", "PSA"),
+    "NKS": ("Spirit Wings", "Spirit"),
+    "FFT": ("Frontier Flight", "Frontier"),
+    "AAY": ("Allegiant",),
+    "QXE": ("Horizon",),
+    "EDV": ("Endeavor",),
+    "ASH": ("Air Shuttle", "Mesa"),
+    "SCX": ("Sun Country",),
+    "HAL": ("Hawaiian",),
+    "FDX": ("FedEx", "Fed Ex"),
+    "UPS": ("UPS",),
+    "EJA": ("ExecJet", "NetJets"),
+    "LXJ": ("Flexjet",),
+    "BAW": ("Speedbird",),
+    "ACA": ("Air Canada",),
+    "DLH": ("Lufthansa",),
+    "AFR": ("Air France",),
+    "WJA": ("WestJet",),
+    "AMX": ("Aeromexico",),
+    "VOI": ("Volaris",),
+}
+
+_AIRLINE_CALLSIGN_RE = re.compile(r"^([A-Z]{3})([1-9][0-9]{0,3})$")
 
 _NATO_BY_LETTER: dict[str, str] = {
     "A": "alpha",
@@ -211,6 +247,10 @@ _R5_RE = re.compile(
     rf"(?:\b({_PREFIX_PAT})\s+)?\b(\d{{3,5}})\s*,?\s*({_NATO_PAT})(?:\s+({_NATO_PAT}))?\b",
     re.IGNORECASE,
 )
+_R5_PREFIX2D_RE = re.compile(
+    rf"\b({_PREFIX_PAT})\s+(\d{{2}})\s*,?\s*({_NATO_PAT})\s+({_NATO_PAT})\b",
+    re.IGNORECASE,
+)
 _R1_RE = re.compile(
     rf"\b(\d{{1,5}})\s+({_NATO_PAT})(?:\s+({_NATO_PAT}))?\b",
     re.IGNORECASE,
@@ -234,6 +274,18 @@ _EXTRACT_COMPACT_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _EXTRACT_COMPACT_BARE_RE = re.compile(r"\b([1-9]\d{2}[A-HJ-NP-Z]{2})\b")
+
+
+def parse_airline_callsign(cs: str) -> tuple[str, str, str] | None:
+    """Parse an ICAO airline flight callsign -> ``(callsign, icao, flight_num)``."""
+    raw = cs.strip().upper()
+    m = _AIRLINE_CALLSIGN_RE.match(raw)
+    if not m:
+        return None
+    icao, num = m.group(1), m.group(2)
+    if icao not in _ICAO_AIRLINE_TELEPHONY:
+        return None
+    return (raw, icao, num)
 
 
 def parse_faa_n_tail(cs: str) -> tuple[str, str, str, str, str | None] | None:
@@ -420,6 +472,7 @@ class AdsbCallsignCleanupPlugin(BasePostProcessor):
 
         tails: list[tuple[str, str, str, str, str | None]] = []
         seen_tails: set[str] = set()
+        airline_flights: dict[str, set[str]] = {}
         for cs in raw_tails:
             if not cs:
                 continue
@@ -427,7 +480,12 @@ class AdsbCallsignCleanupPlugin(BasePostProcessor):
             if parsed and parsed[0] not in seen_tails:
                 seen_tails.add(parsed[0])
                 tails.append(parsed)
-        if not tails:
+                continue
+            parsed_air = parse_airline_callsign(cs)
+            if parsed_air:
+                _raw_cs, icao, flt_num = parsed_air
+                airline_flights.setdefault(icao, set()).add(flt_num)
+        if not tails and not airline_flights:
             return text
 
         def _matches_existing_tail(digits: str, letters: str) -> bool:
@@ -438,216 +496,297 @@ class AdsbCallsignCleanupPlugin(BasePostProcessor):
                     return True
             return False
 
-        cur = text
+        def _apply_tail_rules(cur_text: str) -> str:
+            cur = cur_text
 
-        # R4a: Illegal N-number length (> 5 chars) followed by NATO letters.
-        def _repl_r4a(m: re.Match[str]) -> str:
-            digits = m.group(1)
-            l1 = _NATO_WORD_TO_LETTER[m.group(2).lower()]
-            l2 = _NATO_WORD_TO_LETTER[m.group(3).lower()] if m.group(3) else ""
-            letters = l1 + l2
-            if len(digits) + len(letters) <= 5:
-                return m.group(0)
-            nato_str = " ".join(_NATO_BY_LETTER[c] for c in letters)
-            end_matches = [
-                fd for _cs, fd, lt, _ab, _two in tails
-                if lt == letters and len(fd) >= 3 and digits.endswith(fd)
-            ]
-            if len(end_matches) == 1:
-                return f"{end_matches[0]} {nato_str}"
-            start_matches = [
-                fd for _cs, fd, lt, _ab, _two in tails
-                if lt == letters and len(fd) >= 3 and digits.startswith(fd)
-            ]
-            if len(start_matches) == 1:
-                fd = start_matches[0]
-                rest = digits[len(fd):]
-                return f"{fd} {nato_str} {rest}" if rest else f"{fd} {nato_str}"
-            return m.group(0)
-
-        cur = _R4A_RE.sub(_repl_r4a, cur)
-
-        # R4b: "November" followed by >= 6 digits (strictly illegal US tail).
-        def _repl_r4b(m: re.Match[str]) -> str:
-            if not _is_non_atis_november(cur, m.start(), m.group(1)):
-                return m.group(0)
-            digits = m.group(2)
-            pref_matches = [
-                fd for _cs, fd, lt, _ab, _two in tails
-                if lt == "" and 3 <= len(fd) <= 5 and digits.startswith(fd)
-            ]
-            if len(pref_matches) == 1:
-                fd = pref_matches[0]
-                return f"{m.group(1).lower()} {fd} {digits[len(fd):]}"
-            suf_matches = [
-                fd for _cs, fd, lt, _ab, _two in tails
-                if lt == "" and 4 <= len(fd) <= 5 and digits.endswith(fd)
-            ]
-            if len(suf_matches) == 1:
-                return f"{m.group(1).lower()} {suf_matches[0]}"
-            return m.group(0)
-
-        cur = _R4B_RE.sub(_repl_r4b, cur)
-
-        # R3_lead: Leading garbled digit word + digits + NATO letters ("fly 32 sierra lima" -> "532 sierra lima").
-        def _repl_r3_lead(m: re.Match[str]) -> str:
-            mapped_digits = _LEAD_GARBLED_DIGIT_MAP.get(m.group(1).lower(), ())
-            d_rest = m.group(2)
-            l1 = _NATO_WORD_TO_LETTER[m.group(3).lower()]
-            l2 = _NATO_WORD_TO_LETTER[m.group(4).lower()] if m.group(4) else ""
-            letters = l1 + l2
-            cands = [
-                fd
-                for d_ins in mapped_digits
-                for _cs, fd, lt, _ab, _two in tails
-                if lt == letters and len(fd) >= 3 and fd == (d_ins + d_rest)
-            ]
-            if len(cands) == 1:
-                return f"{cands[0]} {' '.join(_NATO_BY_LETTER[c] for c in letters)}"
-            return m.group(0)
-
-        cur = _R3_LEAD_RE.sub(_repl_r3_lead, cur)
-
-        # R3: Garbled digit token inside tail (e.g., "653 ine hotel" -> "6539 hotel").
-        def _repl_r3(m: re.Match[str]) -> str:
-            d_pref = m.group(1)
-            mapped_digits = _GARBLED_DIGIT_MAP.get(m.group(2).lower(), ())
-            if not mapped_digits:
-                return m.group(0)
-            l1 = _NATO_WORD_TO_LETTER[m.group(3).lower()]
-            l2 = _NATO_WORD_TO_LETTER[m.group(4).lower()] if m.group(4) else ""
-            letters = l1 + l2
-            cands = [
-                fd
-                for d_ins in mapped_digits
-                for _cs, fd, lt, _ab, _two in tails
-                if lt == letters and len(fd) >= 3 and fd == (d_pref + d_ins)
-            ]
-            if len(cands) == 1:
-                return f"{cands[0]} {' '.join(_NATO_BY_LETTER[c] for c in letters)}"
-            return m.group(0)
-
-        cur = _R3_RE.sub(_repl_r3, cur)
-
-        # R2a: Garbled trailing NATO word after "<digits> <NATO1>".
-        def _repl_r2a(m: re.Match[str]) -> str:
-            pref = m.group(1)
-            digits = m.group(2)
-            l1 = _NATO_WORD_TO_LETTER[m.group(3).lower()]
-            word = m.group(4).lower()
-            if word in _NATO_WORD_TO_LETTER or word in _ATC_STOPWORDS:
-                return m.group(0)
-            has_pref = _has_valid_prefix(cur, m.start(), pref)
-            thresh = 0.60 if has_pref else 0.68
-
-            cands: list[str] = []
-            for _cs, fd, lt, ab_d, two_d in tails:
-                if len(lt) != 2 or lt[0] != l1:
-                    continue
-                if has_pref and pref and pref.lower() == "november":
-                    if digits != fd:
-                        continue
-                elif digits not in (fd, ab_d) and (two_d is None or digits != two_d):
-                    continue
-                cands.append(lt)
-            if len(cands) != 1:
-                return m.group(0)
-            exp_nato2 = _NATO_BY_LETTER[cands[0][1]]
-            if nato_similarity(word, exp_nato2) < thresh:
-                return m.group(0)
-            prefix_out = f"{pref.lower()} " if pref else ""
-            return f"{prefix_out}{digits} {_NATO_BY_LETTER[l1]} {exp_nato2}"
-
-        cur = _R2A_RE.sub(_repl_r2a, cur)
-
-        # R2b: Single homophone + "<NATO1> <garbled NATO2>" (e.g., "to victor max" -> "2 victor mike").
-        def _repl_r2b(m: re.Match[str]) -> str:
-            pref = m.group(1)
-            tok_d = m.group(2).lower()
-            if tok_d.isdigit():
-                return m.group(0)
-            digit = _HOMOPHONE_SINGLE_DIGIT.get(tok_d)
-            if not digit:
-                return m.group(0)
-            l1 = _NATO_WORD_TO_LETTER[m.group(3).lower()]
-            word = m.group(4).lower()
-            if word in _NATO_WORD_TO_LETTER or word in _ATC_STOPWORDS:
-                return m.group(0)
-            has_pref = _has_valid_prefix(cur, m.start(), pref)
-            thresh = 0.60 if has_pref else 0.68
-
-            cands = [
-                lt for _cs, fd, lt, _ab, _two in tails
-                if len(lt) == 2 and lt[0] == l1 and fd.endswith(digit)
-            ]
-            if len(cands) != 1:
-                return m.group(0)
-            exp_nato2 = _NATO_BY_LETTER[cands[0][1]]
-            if nato_similarity(word, exp_nato2) < thresh:
-                return m.group(0)
-            prefix_out = f"{pref.lower()} " if pref else ""
-            return f"{prefix_out}{digit} {_NATO_BY_LETTER[l1]} {exp_nato2}"
-
-        cur = _R2B_RE.sub(_repl_r2b, cur)
-
-        # R6_cessna7: Spurious leading "7" (from misheard "Cessna") before "<d> <NATO1> <NATO2>".
-        def _repl_r6_cessna7(m: re.Match[str]) -> str:
-            d = m.group(1)
-            l1 = _NATO_WORD_TO_LETTER[m.group(2).lower()]
-            l2 = _NATO_WORD_TO_LETTER[m.group(3).lower()]
-            letters = l1 + l2
-            before = cur[: m.start()].rstrip(" ,.;:")
-            prev_m = _PREV_WORD_RE.search(before)
-            if prev_m and prev_m.group(1).lower() in _STRONG_PREFIX_SET:
-                return m.group(0)
-            seven_d = f"7{d}"
-            for _cs, fd, lt, ab_d, two_d in tails:
-                if lt == letters and (seven_d in (fd, ab_d) or two_d == seven_d):
+            # R4a: Illegal N-number length (> 5 chars) followed by NATO letters.
+            def _repl_r4a(m: re.Match[str]) -> str:
+                digits = m.group(1)
+                l1 = _NATO_WORD_TO_LETTER[m.group(2).lower()]
+                l2 = _NATO_WORD_TO_LETTER[m.group(3).lower()] if m.group(3) else ""
+                letters = l1 + l2
+                if len(digits) + len(letters) <= 5:
                     return m.group(0)
-            cands = [
-                fd for _cs, fd, lt, ab_d, _two in tails
-                if lt == letters and ab_d == d
-            ]
-            if len(cands) != 1:
+                nato_str = " ".join(_NATO_BY_LETTER[c] for c in letters)
+                end_matches = [
+                    fd for _cs, fd, lt, _ab, _two in tails
+                    if lt == letters and len(fd) >= 3 and digits.endswith(fd)
+                ]
+                if len(end_matches) == 1:
+                    return f"{end_matches[0]} {nato_str}"
+                start_matches = [
+                    fd for _cs, fd, lt, _ab, _two in tails
+                    if lt == letters and len(fd) >= 3 and digits.startswith(fd)
+                ]
+                if len(start_matches) == 1:
+                    fd = start_matches[0]
+                    rest = digits[len(fd):]
+                    return f"{fd} {nato_str} {rest}" if rest else f"{fd} {nato_str}"
                 return m.group(0)
-            return f"cessna {d} {_NATO_BY_LETTER[l1]} {_NATO_BY_LETTER[l2]}"
 
-        cur = _R6_CESSNA7_RE.sub(_repl_r6_cessna7, cur)
+            cur = _R4A_RE.sub(_repl_r4a, cur)
 
-        # R5: Anchored 1-digit near-miss repair (digits length >= 3).
-        def _repl_r5(m: re.Match[str]) -> str:
-            pref = m.group(1)
-            digits = m.group(2)
-            l1 = _NATO_WORD_TO_LETTER[m.group(3).lower()]
-            l2 = _NATO_WORD_TO_LETTER[m.group(4).lower()] if m.group(4) else ""
-            letters = l1 + l2
-            if _matches_existing_tail(digits, letters):
+            # R4b: "November" followed by >= 6 digits (strictly illegal US tail).
+            def _repl_r4b(m: re.Match[str]) -> str:
+                if not _is_non_atis_november(cur, m.start(), m.group(1)):
+                    return m.group(0)
+                digits = m.group(2)
+                pref_matches = [
+                    fd for _cs, fd, lt, _ab, _two in tails
+                    if lt == "" and 3 <= len(fd) <= 5 and digits.startswith(fd)
+                ]
+                if len(pref_matches) == 1:
+                    fd = pref_matches[0]
+                    return f"{m.group(1).lower()} {fd} {digits[len(fd):]}"
+                suf_matches = [
+                    fd for _cs, fd, lt, _ab, _two in tails
+                    if lt == "" and 4 <= len(fd) <= 5 and digits.endswith(fd)
+                ]
+                if len(suf_matches) == 1:
+                    return f"{m.group(1).lower()} {suf_matches[0]}"
                 return m.group(0)
-            has_pref = _has_valid_prefix(cur, m.start(), pref)
-            if len(letters) == 1 and not has_pref:
-                return m.group(0)
-            cands = [
-                fd for _cs, fd, lt, _ab, _two in tails
-                if lt == letters and len(fd) >= 3 and _digit_edit_dist(fd, digits) == 1
-            ]
-            if len(cands) != 1:
-                return m.group(0)
-            prefix_out = f"{pref.lower()} " if pref else ""
-            return f"{prefix_out}{cands[0]} {' '.join(_NATO_BY_LETTER[c] for c in letters)}"
 
-        cur = _R5_RE.sub(_repl_r5, cur)
+            cur = _R4B_RE.sub(_repl_r4b, cur)
 
-        # R1: Canonical NATO spelling normalization on matched active tails.
-        def _repl_r1(m: re.Match[str]) -> str:
-            digits = m.group(1)
-            w1 = m.group(2).lower()
-            w2 = m.group(3).lower() if m.group(3) else ""
-            letters = _NATO_WORD_TO_LETTER[w1] + (_NATO_WORD_TO_LETTER[w2] if w2 else "")
-            if not _matches_existing_tail(digits, letters):
+            # R3_lead: Leading garbled digit word + digits + NATO letters ("fly 32 sierra lima" -> "532 sierra lima").
+            def _repl_r3_lead(m: re.Match[str]) -> str:
+                mapped_digits = _LEAD_GARBLED_DIGIT_MAP.get(m.group(1).lower(), ())
+                d_rest = m.group(2)
+                l1 = _NATO_WORD_TO_LETTER[m.group(3).lower()]
+                l2 = _NATO_WORD_TO_LETTER[m.group(4).lower()] if m.group(4) else ""
+                letters = l1 + l2
+                cands = [
+                    fd
+                    for d_ins in mapped_digits
+                    for _cs, fd, lt, _ab, _two in tails
+                    if lt == letters and len(fd) >= 3 and fd == (d_ins + d_rest)
+                ]
+                if len(cands) == 1:
+                    return f"{cands[0]} {' '.join(_NATO_BY_LETTER[c] for c in letters)}"
                 return m.group(0)
-            return f"{digits} {' '.join(_NATO_BY_LETTER[c] for c in letters)}"
 
-        return _R1_RE.sub(_repl_r1, cur)
+            cur = _R3_LEAD_RE.sub(_repl_r3_lead, cur)
+
+            # R3: Garbled digit token inside tail (e.g., "653 ine hotel" -> "6539 hotel").
+            def _repl_r3(m: re.Match[str]) -> str:
+                d_pref = m.group(1)
+                mapped_digits = _GARBLED_DIGIT_MAP.get(m.group(2).lower(), ())
+                if not mapped_digits:
+                    return m.group(0)
+                l1 = _NATO_WORD_TO_LETTER[m.group(3).lower()]
+                l2 = _NATO_WORD_TO_LETTER[m.group(4).lower()] if m.group(4) else ""
+                letters = l1 + l2
+                cands = [
+                    fd
+                    for d_ins in mapped_digits
+                    for _cs, fd, lt, _ab, _two in tails
+                    if lt == letters and len(fd) >= 3 and fd == (d_pref + d_ins)
+                ]
+                if len(cands) == 1:
+                    return f"{cands[0]} {' '.join(_NATO_BY_LETTER[c] for c in letters)}"
+                return m.group(0)
+
+            cur = _R3_RE.sub(_repl_r3, cur)
+
+            # R2a: Garbled trailing NATO word after "<digits> <NATO1>".
+            def _repl_r2a(m: re.Match[str]) -> str:
+                pref = m.group(1)
+                digits = m.group(2)
+                l1 = _NATO_WORD_TO_LETTER[m.group(3).lower()]
+                word = m.group(4).lower()
+                if word in _NATO_WORD_TO_LETTER or word in _ATC_STOPWORDS:
+                    return m.group(0)
+                has_pref = _has_valid_prefix(cur, m.start(), pref)
+                thresh = 0.60 if has_pref else 0.68
+
+                cands: list[str] = []
+                for _cs, fd, lt, ab_d, two_d in tails:
+                    if len(lt) != 2 or lt[0] != l1:
+                        continue
+                    if has_pref and pref and pref.lower() == "november":
+                        if digits != fd:
+                            continue
+                    elif digits not in (fd, ab_d) and (two_d is None or digits != two_d):
+                        continue
+                    cands.append(lt)
+                if len(cands) != 1:
+                    return m.group(0)
+                exp_nato2 = _NATO_BY_LETTER[cands[0][1]]
+                if nato_similarity(word, exp_nato2) < thresh:
+                    return m.group(0)
+                prefix_out = f"{pref.lower()} " if pref else ""
+                return f"{prefix_out}{digits} {_NATO_BY_LETTER[l1]} {exp_nato2}"
+
+            cur = _R2A_RE.sub(_repl_r2a, cur)
+
+            # R2b: Single homophone + "<NATO1> <garbled NATO2>" (e.g., "to victor max" -> "2 victor mike").
+            def _repl_r2b(m: re.Match[str]) -> str:
+                pref = m.group(1)
+                tok_d = m.group(2).lower()
+                if tok_d.isdigit():
+                    return m.group(0)
+                digit = _HOMOPHONE_SINGLE_DIGIT.get(tok_d)
+                if not digit:
+                    return m.group(0)
+                l1 = _NATO_WORD_TO_LETTER[m.group(3).lower()]
+                word = m.group(4).lower()
+                if word in _NATO_WORD_TO_LETTER or word in _ATC_STOPWORDS:
+                    return m.group(0)
+                has_pref = _has_valid_prefix(cur, m.start(), pref)
+                thresh = 0.60 if has_pref else 0.68
+
+                cands = [
+                    lt for _cs, fd, lt, _ab, _two in tails
+                    if len(lt) == 2 and lt[0] == l1 and fd.endswith(digit)
+                ]
+                if len(cands) != 1:
+                    return m.group(0)
+                exp_nato2 = _NATO_BY_LETTER[cands[0][1]]
+                if nato_similarity(word, exp_nato2) < thresh:
+                    return m.group(0)
+                prefix_out = f"{pref.lower()} " if pref else ""
+                return f"{prefix_out}{digit} {_NATO_BY_LETTER[l1]} {exp_nato2}"
+
+            cur = _R2B_RE.sub(_repl_r2b, cur)
+
+            # R6_cessna7: Spurious leading "7" (from misheard "Cessna") before "<d> <NATO1> <NATO2>".
+            def _repl_r6_cessna7(m: re.Match[str]) -> str:
+                d = m.group(1)
+                l1 = _NATO_WORD_TO_LETTER[m.group(2).lower()]
+                l2 = _NATO_WORD_TO_LETTER[m.group(3).lower()]
+                letters = l1 + l2
+                before = cur[: m.start()].rstrip(" ,.;:")
+                prev_m = _PREV_WORD_RE.search(before)
+                if prev_m and prev_m.group(1).lower() in _STRONG_PREFIX_SET:
+                    return m.group(0)
+                seven_d = f"7{d}"
+                for _cs, fd, lt, ab_d, two_d in tails:
+                    if lt == letters and (seven_d in (fd, ab_d) or two_d == seven_d):
+                        return m.group(0)
+                cands = [
+                    fd for _cs, fd, lt, ab_d, _two in tails
+                    if lt == letters and ab_d == d
+                ]
+                if len(cands) != 1:
+                    return m.group(0)
+                return f"cessna {d} {_NATO_BY_LETTER[l1]} {_NATO_BY_LETTER[l2]}"
+
+            cur = _R6_CESSNA7_RE.sub(_repl_r6_cessna7, cur)
+
+            # R5: Anchored 1-digit near-miss repair (digits length >= 3).
+            def _repl_r5(m: re.Match[str]) -> str:
+                pref = m.group(1)
+                digits = m.group(2)
+                l1 = _NATO_WORD_TO_LETTER[m.group(3).lower()]
+                l2 = _NATO_WORD_TO_LETTER[m.group(4).lower()] if m.group(4) else ""
+                letters = l1 + l2
+                if _matches_existing_tail(digits, letters):
+                    return m.group(0)
+                has_pref = _has_valid_prefix(cur, m.start(), pref)
+                if len(letters) == 1 and not has_pref:
+                    return m.group(0)
+                cands = [
+                    fd for _cs, fd, lt, _ab, _two in tails
+                    if lt == letters and len(fd) >= 3 and _digit_edit_dist(fd, digits) == 1
+                ]
+                if len(cands) != 1:
+                    return m.group(0)
+                prefix_out = f"{pref.lower()} " if pref else ""
+                return f"{prefix_out}{cands[0]} {' '.join(_NATO_BY_LETTER[c] for c in letters)}"
+
+            cur = _R5_RE.sub(_repl_r5, cur)
+
+            # R5_prefix2d: Prefix-guarded 2-digit + 2-letter abbreviated tail repair
+            # (e.g., "Cessna 22 Sierra Lima" -> "Cessna 32 Sierra Lima" for N532SL).
+            def _repl_r5_prefix2d(m: re.Match[str]) -> str:
+                pref = m.group(1)
+                if not _has_valid_prefix(cur, m.start(), pref):
+                    return m.group(0)
+                digits = m.group(2)
+                l1 = _NATO_WORD_TO_LETTER[m.group(3).lower()]
+                l2 = _NATO_WORD_TO_LETTER[m.group(4).lower()]
+                letters = l1 + l2
+                if _matches_existing_tail(digits, letters):
+                    return m.group(0)
+                targets = [
+                    two_d
+                    for _cs, fd, lt, _ab, two_d in tails
+                    if lt == letters
+                    and len(fd) >= 3
+                    and two_d is not None
+                    and len(two_d) == 2
+                    and _digit_edit_dist(two_d, digits) == 1
+                ]
+                unique_targets = list(dict.fromkeys(targets))
+                if len(unique_targets) != 1:
+                    return m.group(0)
+                return f"{pref.lower()} {unique_targets[0]} {' '.join(_NATO_BY_LETTER[c] for c in letters)}"
+
+            cur = _R5_PREFIX2D_RE.sub(_repl_r5_prefix2d, cur)
+
+            # R1: Canonical NATO spelling normalization on matched active tails.
+            def _repl_r1(m: re.Match[str]) -> str:
+                digits = m.group(1)
+                w1 = m.group(2).lower()
+                w2 = m.group(3).lower() if m.group(3) else ""
+                letters = _NATO_WORD_TO_LETTER[w1] + (_NATO_WORD_TO_LETTER[w2] if w2 else "")
+                if not _matches_existing_tail(digits, letters):
+                    return m.group(0)
+                return f"{digits} {' '.join(_NATO_BY_LETTER[c] for c in letters)}"
+
+            return _R1_RE.sub(_repl_r1, cur)
+
+        cur = _apply_tail_rules(text) if tails else text
+
+        if airline_flights:
+            alias_to_icao: dict[str, tuple[str, str]] = {}
+            for icao in airline_flights:
+                names = _ICAO_AIRLINE_TELEPHONY[icao]
+                canonical = names[0]
+                for alias in names:
+                    alias_to_icao[alias.lower()] = (icao, canonical)
+            airline_pat = "|".join(
+                sorted((re.escape(a) for a in alias_to_icao), key=len, reverse=True)
+            )
+            airline_re = re.compile(
+                rf"\b({airline_pat})\s+(\d{{1,5}}(?:[.\s]+\d{{1,3}})?)\b"
+                r"(?!\s*(?:feet|miles|knots|degrees|zulu)\b)",
+                re.IGNORECASE,
+            )
+
+            def _repl_airline(m: re.Match[str]) -> str:
+                raw_digits = m.group(2).strip()
+                if "." in raw_digits and re.fullmatch(r"1[123]\d\.\d{1,3}", raw_digits):
+                    return m.group(0)
+                if (
+                    raw_digits.isdigit()
+                    and len(raw_digits) == 5
+                    and 118 <= int(raw_digits[:3]) <= 136
+                    and int(raw_digits[3:]) <= 97
+                    and raw_digits[4] in "0257"
+                ):
+                    return m.group(0)
+                alias = m.group(1).lower()
+                icao, canonical = alias_to_icao[alias]
+                active_nums = airline_flights[icao]
+                obs = re.sub(r"[.\s]+", "", raw_digits)
+                if obs in active_nums:
+                    return f"{canonical} {obs}"
+                if len(obs) >= 2:
+                    cands = [
+                        flt
+                        for flt in active_nums
+                        if len(flt) >= 2
+                        and abs(len(flt) - len(obs)) <= 1
+                        and _digit_edit_dist(flt, obs) == 1
+                    ]
+                    if len(cands) == 1:
+                        return f"{canonical} {cands[0]}"
+                return m.group(0)
+
+            cur = airline_re.sub(_repl_airline, cur)
+
+        return cur
 
 
 PLUGINS = (AdsbCallsignCleanupPlugin(),)

@@ -50,6 +50,17 @@ def test_score_wer_via_shared():
     assert shared.score_wer("", "extra words") == 1.0
     # NATO spelling aliases are harmonized on both sides
     assert shared.score_wer("november niner juliett xray", "november nine juliet xray") == 0.0
+    # Display altimeter decimals ('30.18') match 4-digit ATC notation ('3018')
+    assert shared.score_wer("altimeter 3018", "altimeter 30.18") == 0.0
+    assert shared.score_wer("altimeter 29.92", "altimeter 2992") == 0.0
+    mod = shared.wer_module()
+    assert mod.extract_numbers("altimeter 30.18") == ["3018"]
+    with mod.atc_normalization(False):
+        assert mod.eval_normalize_words("altimeter 30.18") == ["altimeter", "3018"]
+        assert mod.extract_numbers("altimeter 30.18") == ["3018"]
+    # Non-altimeter decimals remain untouched
+    assert mod.extract_numbers("frequency 128.50") == ["128.50"]
+    assert mod.extract_numbers("temperature 29.92") == ["29.92"]
 
 
 def test_load_unknown_module_raises():

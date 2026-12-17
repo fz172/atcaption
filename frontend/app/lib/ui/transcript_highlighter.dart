@@ -27,7 +27,7 @@ String formatUtcTime(String isoUtc) {
 }
 
 const String _aviationTokensPattern =
-    r'Runway\s+\d+(?:[LRC]|\s+(?:Left|Right|Center))?|heading\s+\d{3}|squawk\s+\d{4}|altimeter\s+\d{2}\.?\d{2}|\d{3}\.\d{1,3}|\d{1,2},\d{3}';
+    r'Runway\s+\d+(?:[LRC]|\s+(?:Left|Right|Center))?|heading\s+\d{3}|squawk\s+[0-7]{4}\b|altimeter\s+\d{2}\.?\d{2}|\d{3}\.\d{1,3}|\d{1,2},\d{3}';
 
 const Map<String, String> _natoWords = {
   'A': 'alph?a|alfa',

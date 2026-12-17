@@ -101,6 +101,7 @@ def atc_normalization(enabled: bool) -> Iterator[None]:
 
 _DIGIT_COMMA_RE = re.compile(r"(?<=\d),(?=\d)")
 _DIGIT_HYPHEN_RE = re.compile(r"(?<=\d)-(?=\d)")
+_ALTIMETER_DECIMAL_RE = re.compile(r"\b(altimeter[,:\s]+(?:is\s+)?(?:2[89]|3[01]))\.(\d{2})\b")
 _DIGIT_LETTER_JOIN_RE = re.compile(r"(?<=\d)(?=[a-z])|(?<=[a-z])(?=\d)")
 _NUMBER_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?")
 
@@ -192,6 +193,7 @@ def normalize_text_common(text: str) -> str:
     # get it: format differences vanish, genuine recognition errors remain.
     if _atc_norm_enabled():
         s = normalize_atc(s)
+    s = _ALTIMETER_DECIMAL_RE.sub(r"\1\2", s)
     return s
 
 

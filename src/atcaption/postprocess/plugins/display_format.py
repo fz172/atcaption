@@ -20,6 +20,58 @@ _FREQ_CUE_RE = re.compile(
     r"((?:\s+[a-z]+){0,2}\s+)(\d{4,5})\b",
     re.IGNORECASE,
 )
+_FREQ_INTERVENING_CALLSIGN_WORDS = frozenset({
+    "southwest", "united", "american", "delta", "alaska", "jetblue", "skywest",
+    "envoy", "republic", "brickyard", "spirit", "frontier", "allegiant",
+    "horizon", "endeavor", "hawaiian", "fedex", "ups", "speedbird", "execjet",
+    "netjets", "flexjet", "lufthansa", "westjet", "aeromexico", "volaris",
+    "cessna", "skyhawk", "piper", "cherokee", "cirrus", "november",
+    "experimental", "sling", "bonanza", "mooney", "beechcraft", "citation",
+})
+_AIRLINE_DISPLAY_NAMES: dict[str, str] = {
+    "southwest": "Southwest",
+    "united": "United",
+    "american": "American",
+    "delta": "Delta",
+    "alaska": "Alaska",
+    "jetblue": "JetBlue",
+    "jet blue": "JetBlue",
+    "skywest": "SkyWest",
+    "sky west": "SkyWest",
+    "envoy": "Envoy",
+    "republic": "Republic",
+    "brickyard": "Brickyard",
+    "spirit": "Spirit",
+    "spirit wings": "Spirit Wings",
+    "frontier": "Frontier",
+    "frontier flight": "Frontier Flight",
+    "allegiant": "Allegiant",
+    "horizon": "Horizon",
+    "endeavor": "Endeavor",
+    "mesa": "Mesa",
+    "air shuttle": "Air Shuttle",
+    "sun country": "Sun Country",
+    "hawaiian": "Hawaiian",
+    "fedex": "FedEx",
+    "fed ex": "FedEx",
+    "ups": "UPS",
+    "execjet": "ExecJet",
+    "netjets": "NetJets",
+    "flexjet": "Flexjet",
+    "speedbird": "Speedbird",
+    "air canada": "Air Canada",
+    "lufthansa": "Lufthansa",
+    "air france": "Air France",
+    "westjet": "WestJet",
+    "aeromexico": "Aeromexico",
+    "volaris": "Volaris",
+}
+_AIRLINE_FLIGHT_CASE_RE = re.compile(
+    r"\b("
+    + "|".join(sorted((re.escape(k) for k in _AIRLINE_DISPLAY_NAMES), key=len, reverse=True))
+    + r")\b(?=\s+\d)",
+    re.IGNORECASE,
+)
 _FREQ_LEAD_RE = re.compile(r"^(\s*)(1[123]\d{3})(?=,)")
 
 _ACRONYMS = (
@@ -122,6 +174,10 @@ class FrequencyFormatPlugin(BasePostProcessor):
 
     def process(self, text: str, ctx: PostProcessContext) -> str:
         def _rep_cue(m: re.Match[str]) -> str:
+            if len(m.group(3)) == 4 and any(
+                w in _FREQ_INTERVENING_CALLSIGN_WORDS for w in m.group(2).lower().split()
+            ):
+                return m.group(0)
             fmt = _format_vhf_digits(m.group(3))
             return f"{m.group(1)}{m.group(2)}{fmt}" if fmt else m.group(0)
 
@@ -148,6 +204,10 @@ class DisplayCasePlugin(BasePostProcessor):
         s = _PROPER_WORD_RE.sub(lambda m: m.group(1).capitalize(), s)
         s = _RUNWAY_WORD_RE.sub("Runway", s)
         s = _RUNWAY_SUFFIX_RE.sub(lambda m: m.group(1) + m.group(2).upper(), s)
+        s = _AIRLINE_FLIGHT_CASE_RE.sub(
+            lambda m: _AIRLINE_DISPLAY_NAMES[m.group(1).lower()],
+            s,
+        )
 
         # Tail numbers: N-numbers and digit+letter suffixes (skip ordinals/units).
         s = _N_TAIL_RE.sub(lambda m: "N" + m.group(1).upper(), s)
