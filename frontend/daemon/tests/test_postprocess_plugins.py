@@ -35,6 +35,7 @@ def test_builtin_plugins_auto_discovered_and_sorted():
         "altitude_format",
         "frequency_format",
         "display_case",
+        "callsign_taxiway_compact",
     ):
         assert expected in names
 
@@ -104,6 +105,7 @@ def test_all_builtin_plugins_are_idempotent():
         "San Martin traffic experimental 532 Sierra Lima departing runway 414 left close traffic.",
         "San Martin traffic, experimental 532 Sierra leva on the right downwind Runway 32.",
         "San Martin traffic entering 324 high speed, maneuvering to enter 245, for left traffic, contact tower eighteen six.",
+        "Zulu Yankee 2, Juliett, 2 Alpha Lima, hold short of Runway 25 left on Bravo.",
         "I think I've done this one time before, one more time, the last one.",
     ]
     ctx = PostProcessContext(
@@ -205,7 +207,7 @@ def test_location_context_airport_name_repair():
         "San carlos tower, inbound."
     )
     assert pp.run_postprocess("RV traffic 6539 hotel.", context=ctx) == (
-        "RV traffic 6539 Hotel."
+        "RV traffic 6539H."
     )
     assert pp.run_postprocess("Contact tower.", context=ctx) == "Contact tower."
 
@@ -261,49 +263,54 @@ def test_adsb_callsign_faa_parser_and_nato_similarity():
 def test_adsb_callsign_cleanup_rules_and_guards():
     # R1: canonicalize NATO spelling only when active tail matches.
     kpao_ctx = PostProcessContext(mode="display", nearby_callsigns=("N172AL", "N912VM", "N530SZ"))
-    assert pp.run_postprocess("Cessna 172 Alfa Lima.", context=kpao_ctx) == "Cessna 172 Alpha Lima."
-    assert pp.run_postprocess("Cessna 172 Alfa Lima.", mode="display") == "Cessna 172 Alfa Lima."
+    no_compact = pp.default_pipeline(disabled=("callsign_taxiway_compact",))
+    assert pp.run_postprocess("Cessna 172 Alfa Lima.", context=kpao_ctx, pipeline=no_compact) == "Cessna 172 Alpha Lima."
+    assert pp.run_postprocess("Cessna 172 Alfa Lima.", mode="display", pipeline=no_compact) == "Cessna 172 Alfa Lima."
+    assert pp.run_postprocess("Cessna 172 Alfa Lima.", context=kpao_ctx) == "Cessna 172AL."
 
     # R2a & R2b: garbled trailing NATO word + homophone; ATC stopword veto blocks "left".
     e16_ctx = PostProcessContext(mode="display", nearby_callsigns=("N532SL", "N6539H", "N3151E"))
     assert pp.run_postprocess(
         "experimental 532 Sierra leva", context=e16_ctx
-    ) == "Experimental 532 Sierra Lima"
+    ) == "Experimental 532SL"
     assert pp.run_postprocess(
         "Midfield, right downwind runway 31 to Victor max.", context=kpao_ctx
-    ) == "Midfield, right downwind Runway 31 2 Victor Mike."
+    ) == "Midfield, right downwind Runway 31 2VM."
+    assert pp.run_postprocess(
+        "532 Sierra left downwind.", context=e16_ctx, pipeline=no_compact
+    ) == "532 Sierra left downwind."
     assert pp.run_postprocess(
         "532 Sierra left downwind.", context=e16_ctx
-    ) == "532 Sierra left downwind."
+    ) == "532S left downwind."
 
     # R3: garbled digit token inside active tail.
     assert pp.run_postprocess(
         "New traffic 653 ine Hotel left base 14.", context=e16_ctx
-    ) == "New traffic 6539 Hotel left base 14."
+    ) == "New traffic 6539H left base 14."
     assert pp.run_postprocess(
         "Cessna 315 line Echo.", context=e16_ctx
-    ) == "Cessna 3151 Echo."
+    ) == "Cessna 3151E."
 
     # R4a & R4b: FAA >5-char length cap + ATIS/unknown guards.
-    assert pp.run_postprocess("696539 Hotel.", context=e16_ctx) == "6539 Hotel."
-    assert pp.run_postprocess("7530, Sierra Zulu.", context=kpao_ctx) == "530 Sierra Zulu."
+    assert pp.run_postprocess("696539 Hotel.", context=e16_ctx) == "6539H."
+    assert pp.run_postprocess("7530, Sierra Zulu.", context=kpao_ctx) == "530SZ."
     all_digit_ctx = PostProcessContext(mode="display", nearby_callsigns=("N12345",))
-    assert pp.run_postprocess("November 1234529.", context=all_digit_ctx) == "November 12345 29."
+    assert pp.run_postprocess("November 1234529.", context=all_digit_ctx) == "N12345 29."
     assert pp.run_postprocess(
         "with information November 1234529.", context=all_digit_ctx
     ) == "With information November 1234529."
     assert pp.run_postprocess("November 5761696.", context=e16_ctx) == "November 5761696."
 
     # R5: anchored 1-digit near-miss, 1-letter cue requirement, and tie-break no-op.
-    assert pp.run_postprocess("032 Sierra Lima.", context=e16_ctx) == "532 Sierra Lima."
-    assert pp.run_postprocess("Cessna 2151 Echo.", context=e16_ctx) == "Cessna 3151 Echo."
-    assert pp.run_postprocess("2151 Echo.", context=e16_ctx) == "2151 Echo."
+    assert pp.run_postprocess("032 Sierra Lima.", context=e16_ctx) == "532SL."
+    assert pp.run_postprocess("Cessna 2151 Echo.", context=e16_ctx) == "Cessna 3151E."
+    assert pp.run_postprocess("2151 Echo.", context=e16_ctx) == "2151E."
     tied_ctx = PostProcessContext(mode="display", nearby_callsigns=("N3151E", "N4151E"))
-    assert pp.run_postprocess("Cessna 2151 Echo.", context=tied_ctx) == "Cessna 2151 Echo."
+    assert pp.run_postprocess("Cessna 2151 Echo.", context=tied_ctx) == "Cessna 2151E."
 
     # Ownship callsign works without nearby_callsigns; mode="eval" skips display plugin.
     ownship_ctx = PostProcessContext(mode="display", callsign="N532SL")
-    assert pp.run_postprocess("532 Sierra leva.", context=ownship_ctx) == "532 Sierra Lima."
+    assert pp.run_postprocess("532 Sierra leva.", context=ownship_ctx) == "532SL."
     eval_ctx = PostProcessContext(mode="eval", nearby_callsigns=("N532SL",))
     assert pp.run_postprocess("532 Sierra leva.", context=eval_ctx) == "532 sierra leva."
 
@@ -329,20 +336,20 @@ def test_tier1_phrase_cleanup_and_callsign_extra_rules():
     ) == "Cleared to land, over to ground."
     assert pp.run_postprocess(
         "test 2 alpha lima traffic.", context=e16_ctx
-    ) == "Cessna 2 Alpha Lima traffic."
+    ) == "Cessna 2AL traffic."
 
     # R3_lead & R6_cessna7 (AdsbCallsignCleanupPlugin)
     assert pp.run_postprocess(
         "cleared to fly 32, Sierra Lima.", context=e16_ctx
-    ) == "Cleared to 532 Sierra Lima."
+    ) == "Cleared to 532SL."
     assert pp.run_postprocess(
         "74 Mike Echo Runway 31 cleared to land.", context=e16_ctx
-    ) == "Cessna 4 Mike Echo Runway 31 cleared to land."
+    ) == "Cessna 4ME Runway 31 cleared to land."
     # If an active tail literally starts with 74, R6_cessna7 must NOT strip the 7.
     active_74_ctx = PostProcessContext(mode="display", nearby_callsigns=("N74ME", "N384ME"))
     assert pp.run_postprocess(
         "74 Mike Echo Runway 31 cleared to land.", context=active_74_ctx
-    ) == "74 Mike Echo Runway 31 cleared to land."
+    ) == "74ME Runway 31 cleared to land."
 
     # extract_high_confidence_n_tails ignores ATIS "information November" & short abbrevs.
     tails = pp.extract_high_confidence_n_tails(
@@ -365,8 +372,51 @@ def test_frequency_validator_plugin():
     assert pp.run_postprocess("atis on 118.270.", context=kpao_ctx) == "ATIS on 118.275."
 
     # Negative guards: callsigns, non-frequency digits, ambiguous ties, empty context.
-    assert pp.run_postprocess("contact tower 20 Lima.", context=kpao_ctx) == "Contact tower 20 Lima."
+    assert pp.run_postprocess("contact tower 20 Lima.", context=kpao_ctx) == "Contact tower 20L."
     assert pp.run_postprocess("tower 14452.", context=kpao_ctx) == "Tower 14452."
     tied_ctx = PostProcessContext(mode="display", active_frequencies=("118.4", "118.6"))
     assert pp.run_postprocess("contact tower 118.5.", context=tied_ctx) == "Contact tower 118.5."
     assert pp.run_postprocess("contact tower 18.6.", mode="display") == "Contact tower 18.6."
+
+
+def test_callsign_and_taxiway_compaction_and_guards():
+    # Callsign compaction
+    assert pp.run_postprocess("November 6539 Hotel, right downwind.", mode="display") == "N6539H, right downwind."
+    assert pp.run_postprocess("Cessna 6539 Hotel left base 14.", mode="display") == "Cessna 6539H left base 14."
+    assert pp.run_postprocess("Experimental 532 Sierra Lima.", mode="display") == "Experimental 532SL."
+    assert pp.run_postprocess("Cessna 2 Alpha Lima.", mode="display") == "Cessna 2AL."
+    assert pp.run_postprocess("November 86 Whiskey Tango squawk 0430.", mode="display") == "N86WT squawk 0430."
+    assert pp.run_postprocess("4 Hotel Papa.", mode="display") == "4HP."
+    assert pp.run_postprocess("November 61696.", mode="display") == "N61696."
+
+    # Taxiway compaction
+    assert pp.run_postprocess("25 left taxi via Charlie cross 33.", mode="display") == "25 left taxi via C cross 33."
+    assert pp.run_postprocess("Hold short of Runway 25 left on Bravo.", mode="display") == "Hold short of Runway 25 left on B."
+    assert pp.run_postprocess("Hold short Yankee 1 contact tower.", mode="display") == "Hold short Y1 contact tower."
+    assert pp.run_postprocess("Zulu Yankee 2, Juliett, 2 Alpha Lima.", mode="display") == "Z Y2, J, 2AL."
+    assert pp.run_postprocess("Taxi via Alpha, Bravo and Charlie.", mode="display") == "Taxi via A, B and C."
+    assert pp.run_postprocess("Exit on taxiway Delta 2.", mode="display") == "Exit on taxiway D2."
+
+    # Negative guards
+    assert pp.run_postprocess("Automated weather 1850 Zulu weather.", mode="display") == "Automated weather 1850 Zulu weather."
+    assert pp.run_postprocess("Inbound with information Sierra.", mode="display") == "Inbound with information Sierra."
+    assert pp.run_postprocess("Delta 25 heavy contact tower.", mode="display") == "Delta 25 heavy contact tower."
+    assert pp.run_postprocess("Turn left on a downwind for 14.", mode="display") == "Turn left on a downwind for 14."
+    assert pp.run_postprocess("1st time 12kt 10ft.", mode="display") == "1st time 12kt 10ft."
+    assert pp.run_postprocess("Cessna 6539 Hotel via Charlie.", mode="eval") == "cessna 6539 hotel via charlie."
+
+    # Idempotency across compacted callsigns & taxiways
+    for s in (
+        "N6539H, Cessna 6539H, experimental 532SL, Cessna 2AL, 4HP.",
+        "Hold short of Runway 25 left on B, taxi via A, B and C.",
+        "Taxi to parking Z Y2, J, 2AL, hold short Y1.",
+    ):
+        assert pp.run_postprocess(s, mode="display") == s
+
+    # expand_compact_display inverse helper for WER scoring
+    assert pp.expand_compact_display("N86WT squawk 0430.") == "November 86 Whiskey Tango squawk 0430."
+    assert pp.expand_compact_display("Milwaukee Skyhawk 23MZ, 4HP.") == "Milwaukee Skyhawk 23 Mike Zulu, 4 Hotel Papa."
+    assert pp.expand_compact_display("Hold short of Runway 14L on B, taxi via C.") == (
+        "Hold short of Runway 14L on Bravo, taxi via Charlie."
+    )
+    assert pp.expand_compact_display("Taxi Z Y2, J, 2AL.") == "Taxi Zulu Yankee 2, Juliett, 2 Alpha Lima."

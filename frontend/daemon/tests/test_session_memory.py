@@ -43,3 +43,11 @@ def test_session_memory_clear_and_max_entries():
     assert active == ("N172AL", "N384ME")
     mem.clear()
     assert mem.active_tails(now=26.0) == ()
+
+
+def test_session_memory_extracts_compacted_display_tails():
+    mem = SessionCallsignMemory(ttl_sec=300.0, min_hits=2)
+    mem.observe("Cessna 6539H downwind, Experimental 532SL holding short.", now=10.0)
+    mem.observe("San Martin traffic Cessna 6539H turning final.", now=20.0)
+    mem.observe("San Martin traffic Experimental 532SL clear of 14.", now=30.0)
+    assert mem.active_tails(now=35.0) == ("N532SL", "N6539H")

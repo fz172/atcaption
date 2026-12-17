@@ -76,5 +76,24 @@ void main() {
       expect(byText['altimeter 3029'], CockpitTokens.primaryAccent);
       expect(spans.map((s) => s.text).join(), text);
     });
+
+    test('highlights compacted ownship N-number, abbreviated tail, and FAA suffix', () {
+      const text = 'Experimental 532SL and 2SL, N532SL cleared to land Runway 32.';
+      final spans = buildRichTranscriptSpans(
+        text,
+        callsign: 'N532SL',
+        primaryAccent: CockpitTokens.primaryAccent,
+        alertAccent: CockpitTokens.alertAccent,
+      );
+
+      final styled = spans.where((s) => s.style != null).toList();
+      final byText = {for (final s in styled) s.text!: s.style!.color};
+
+      expect(byText['532SL'], CockpitTokens.alertAccent);
+      expect(byText['2SL'], CockpitTokens.alertAccent);
+      expect(byText['N532SL'], CockpitTokens.alertAccent);
+      expect(byText['Runway 32'], CockpitTokens.primaryAccent);
+      expect(spans.map((s) => s.text).join(), text);
+    });
   });
 }

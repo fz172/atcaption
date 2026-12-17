@@ -681,6 +681,10 @@ def test_ownship_matches_spoken_nato_and_rejects_substrings():
     assert matches_ownship("skyhawk 42 cleared", "42") is True
     assert matches_ownship("runway 42 cleared", "N42") is False
     assert matches_ownship("november 42 cleared", "N42") is True
+    assert matches_ownship("Experimental 532SL downwind", "N532SL") is True
+    assert matches_ownship("Cessna 2SL cleared", "N532SL") is True
+    assert matches_ownship("Cessna 1532SL downwind", "N532SL") is False
+    assert matches_ownship("Traffic 39H base", "N6539H") is True
 
 
 def test_utc_start_matches_diaglog_wav_even_after_slow_inference(tmp_path, stacks):
@@ -822,7 +826,7 @@ def test_runtime_passes_location_context_to_postprocessor(tmp_path):
     assert isinstance(ack, Ack) and ack.ok
     final = run_utterance(rt, source, tr, events)
     assert final.text == (
-        "San Martin traffic, experimental 532 Sierra Lima Runway 14, altimeter 30.29."
+        "San Martin traffic, experimental 532SL Runway 14, altimeter 30.29."
     )
 
 
@@ -842,7 +846,7 @@ def test_real_daemon_stack_uses_populated_airport_runways(tmp_path):
     assert cur1.active_airport == "San Martin"
     assert "14" in cur1.active_runways and "32" in cur1.active_runways
     f1 = run_utterance(rt1, s1, t1, ev1)
-    assert f1.text == "San Martin traffic experimental 532 Sierra Lima going to the Runway 14."
+    assert f1.text == "San Martin traffic experimental 532SL going to the Runway 14."
 
     # KPAO / Palo Alto (runways 13/31)
     s2 = ScriptedSource(ONE_UTTERANCE)

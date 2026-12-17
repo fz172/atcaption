@@ -203,6 +203,12 @@ def _ownship_patterns(normalized_callsign: str) -> tuple[re.Pattern[str], ...]:
         # with letters or >=3 digits so short numbers like "42" don't false-match.
         if (letters and len(digits) + len(letters) >= 3) or len(digits) >= 3:
             patterns.append(re.compile(r"(?<!\w)" + tail_pat + r"(?!\w)", re.IGNORECASE))
+            compact_full = f"{digits}{letters}"
+            patterns.append(re.compile(r"(?<!\w)" + re.escape(compact_full) + r"(?!\w)", re.IGNORECASE))
+        if letters and len(digits) + len(letters) > 3:
+            keep = max(1, 3 - len(letters))
+            compact_abbrev = f"{digits[-keep:]}{letters}"
+            patterns.append(re.compile(r"(?<!\w)" + re.escape(compact_abbrev) + r"(?!\w)", re.IGNORECASE))
     return tuple(patterns)
 
 

@@ -46,7 +46,7 @@ _RUNWAY_SUFFIX_RE = re.compile(r"\b(Runway\s+\d{1,2})([lrc])\b")
 _PRONOUN_I_RE = re.compile(r"\bi(?=(?:'(?:m|ll|ve|d))?\b)")
 
 _N_TAIL_RE = re.compile(r"\bn(\d{1,5}[a-z]{0,2})\b")
-_ALNUM_TAIL_RE = re.compile(r"\b(\d{2,4}[a-z]{1,2})\b")
+_ALNUM_TAIL_RE = re.compile(r"\b(\d[a-z]{2}|\d{2,4}[a-z]{1,2})\b")
 _ORDINAL_OR_UNIT_RE = re.compile(
     r"^\d+(?:st|nd|rd|th|ft|kt|kts|nm|sm|mi|hz|khz|mhz|am|pm|z)$",
     re.IGNORECASE,

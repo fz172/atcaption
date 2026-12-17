@@ -258,8 +258,10 @@ def match_finals(
 def _score_asset_wer(transcription: str, hypothesis: str) -> tuple[float, int, int]:
     """(wer, word_errors, ref_words) via the frozen shared scorer."""
     mod = shared.wer_module()
+    expander = getattr(shared.postprocess_module(), "expand_compact_display", None)
+    effective_hyp = expander(hypothesis) if expander is not None else hypothesis
     ref = mod.eval_normalize_words(transcription)
-    hyp = mod.eval_normalize_words(hypothesis)
+    hyp = mod.eval_normalize_words(effective_hyp)
     err = mod.levenshtein(ref, hyp)
     if not ref:
         return (0.0 if not hyp else 1.0), err, 0

@@ -228,6 +228,12 @@ _EXTRACT_BARE_3D_2L_RE = re.compile(
     rf"\b(\d{{3}})\s+({_NATO_PAT})\s+({_NATO_PAT})\b",
     re.IGNORECASE,
 )
+_EXTRACT_COMPACT_N_RE = re.compile(r"\b(N[1-9]\d{1,4}[A-HJ-NP-Z]{0,2})\b")
+_EXTRACT_COMPACT_PREFIX_RE = re.compile(
+    rf"\b(?:{_PREFIX_PAT})\s+([1-9]\d{{1,3}}[A-HJ-NP-Z]{{1,2}})\b",
+    re.IGNORECASE,
+)
+_EXTRACT_COMPACT_BARE_RE = re.compile(r"\b([1-9]\d{2}[A-HJ-NP-Z]{2})\b")
 
 
 def parse_faa_n_tail(cs: str) -> tuple[str, str, str, str, str | None] | None:
@@ -377,6 +383,21 @@ def extract_high_confidence_n_tails(text: str) -> tuple[str, ...]:
         d = m.group(1)
         letters = _NATO_WORD_TO_LETTER[m.group(2).lower()] + _NATO_WORD_TO_LETTER[m.group(3).lower()]
         _add(f"N{d}{letters}")
+
+    for m in _EXTRACT_COMPACT_N_RE.finditer(text):
+        cand = m.group(1)
+        if len(cand) >= 4:
+            _add(cand)
+
+    for m in _EXTRACT_COMPACT_PREFIX_RE.finditer(text):
+        cand = m.group(1).upper()
+        if len(cand) >= 4 and not cand.endswith(("KT", "FT", "NM", "SM", "MI", "HZ", "AM", "PM")):
+            _add(f"N{cand}")
+
+    for m in _EXTRACT_COMPACT_BARE_RE.finditer(text):
+        cand = m.group(1)
+        if not cand.endswith(("KT", "FT", "NM", "SM", "MI", "HZ", "AM", "PM")):
+            _add(f"N{cand}")
 
     return tuple(found)
 

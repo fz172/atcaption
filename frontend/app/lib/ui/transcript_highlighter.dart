@@ -78,6 +78,12 @@ List<String> _ownshipAlternations(String cleanCallsign) {
     if ((letters.isNotEmpty && digits.length + letters.length >= 3) ||
         digits.length >= 3) {
       alts.add(tailPat);
+      alts.add(RegExp.escape('$digits$letters'));
+    }
+    if (letters.isNotEmpty && digits.length + letters.length > 3) {
+      final keep = (3 - letters.length) < 1 ? 1 : (3 - letters.length);
+      final abbrevDigits = digits.substring(digits.length - keep);
+      alts.add(RegExp.escape('$abbrevDigits$letters'));
     }
   }
   return alts;

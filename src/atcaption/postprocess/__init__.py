@@ -14,6 +14,7 @@ from .base import (
 )
 from .plugins import load_builtin_plugins
 from .plugins.adsb_callsign import extract_high_confidence_n_tails
+from .plugins.callsign_taxiway_compact import expand_compact_display
 
 __all__ = [
     "Stage",
@@ -30,6 +31,7 @@ __all__ = [
     "default_pipeline",
     "run_postprocess",
     "extract_high_confidence_n_tails",
+    "expand_compact_display",
 ]
 
 DEFAULT_REGISTRY = PluginRegistry()
