@@ -251,6 +251,14 @@ _R5_PREFIX2D_RE = re.compile(
     rf"\b({_PREFIX_PAT})\s+(\d{{2}})\s*,?\s*({_NATO_PAT})\s+({_NATO_PAT})\b",
     re.IGNORECASE,
 )
+_R_SIERRA_ZERO_RE = re.compile(
+    rf"\b(?:sierra\s+sierra|(?:0|zero)\s+sierra|sierra\s+(?:0|zero))\s+({_NATO_PAT})\b",
+    re.IGNORECASE,
+)
+_R_DIGIT_SIERRA_ZERO_RE = re.compile(
+    rf"\b([1-9]\d{{0,2}}0)\s*,?\s*sierra\s+({_NATO_PAT})\b",
+    re.IGNORECASE,
+)
 _R1_RE = re.compile(
     rf"\b(\d{{1,5}})\s+({_NATO_PAT})(?:\s+({_NATO_PAT}))?\b",
     re.IGNORECASE,
@@ -384,14 +392,16 @@ def _digit_edit_dist(a: str, b: str) -> int:
     return dp[-1]
 
 
+def _preceded_by_atis_cue(text: str, start_idx: int) -> bool:
+    before = text[:start_idx].rstrip(" ,.;:")
+    m_prev = _PREV_WORD_RE.search(before)
+    return bool(m_prev and m_prev.group(1).lower() in _ATIS_PREV_WORDS)
+
+
 def _is_non_atis_november(text: str, start_idx: int, prefix_word: str | None) -> bool:
     if not prefix_word or prefix_word.lower() != "november":
         return False
-    before = text[:start_idx].rstrip(" ,.;:")
-    m_prev = _PREV_WORD_RE.search(before)
-    if m_prev and m_prev.group(1).lower() in _ATIS_PREV_WORDS:
-        return False
-    return True
+    return not _preceded_by_atis_cue(text, start_idx)
 
 
 def _has_valid_prefix(text: str, start_idx: int, prefix_word: str | None) -> bool:
@@ -723,6 +733,34 @@ class AdsbCallsignCleanupPlugin(BasePostProcessor):
                 return f"{pref.lower()} {unique_targets[0]} {' '.join(_NATO_BY_LETTER[c] for c in letters)}"
 
             cur = _R5_PREFIX2D_RE.sub(_repl_r5_prefix2d, cur)
+
+            # R_sierra_zero: VHF "Zero Zero" <-> "Sierra Sierra" confusion when a
+            # unique active ADS-B/session tail ends in "00<L>" (P4.14 item 9).
+            tails_00l: dict[str, list[str]] = {}
+            for _cs, fd, lt, _ab, _two_d in tails:
+                if len(lt) == 1 and fd.endswith("00"):
+                    tails_00l.setdefault(lt, []).append(_cs)
+
+            def _repl_sierra_zero(m: re.Match[str]) -> str:
+                if _preceded_by_atis_cue(cur, m.start()):
+                    return m.group(0)
+                letter = _NATO_WORD_TO_LETTER[m.group(1).lower()]
+                if len(tails_00l.get(letter, ())) != 1:
+                    return m.group(0)
+                return f"00 {_NATO_BY_LETTER[letter]}"
+
+            cur = _R_SIERRA_ZERO_RE.sub(_repl_sierra_zero, cur)
+
+            def _repl_digit_sierra_zero(m: re.Match[str]) -> str:
+                digits = m.group(1)
+                letter = _NATO_WORD_TO_LETTER[m.group(2).lower()]
+                if _matches_existing_tail(digits, f"S{letter}"):
+                    return m.group(0)
+                if not _matches_existing_tail(f"{digits}0", letter):
+                    return m.group(0)
+                return f"{digits}0 {_NATO_BY_LETTER[letter]}"
+
+            cur = _R_DIGIT_SIERRA_ZERO_RE.sub(_repl_digit_sierra_zero, cur)
 
             # R1: Canonical NATO spelling normalization on matched active tails.
             def _repl_r1(m: re.Match[str]) -> str:

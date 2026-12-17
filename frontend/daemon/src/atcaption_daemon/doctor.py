@@ -500,12 +500,35 @@ def check_airports(cfg: DoctorConfig) -> CheckResult:
             fix="rebuild via frontend/tools/build_airport_index.py --with-frequencies",
         )
 
-    return CheckResult(
-        "airports",
-        "ok",
+    detail = (
         f"airport_coords.csv ({len(records):,}), airport_runways.csv ({len(runways):,}), "
-        f"airport_frequencies.csv ({len(freqs):,}) — all load clean",
+        f"airport_frequencies.csv ({len(freqs):,})"
     )
+    taxiways_path = base / "airport_taxiways.csv"
+    if taxiways_path.is_file():
+        try:
+            taxiways = (
+                mod.load_taxiways_index(taxiways_path)
+                if hasattr(mod, "load_taxiways_index")
+                else {}
+            )
+        except Exception as exc:  # noqa: BLE001
+            return CheckResult(
+                "airports",
+                "fail",
+                f"airport taxiways index unreadable ({taxiways_path}): {exc}",
+                fix="rebuild via frontend/tools/build_airport_index.py --with-taxiways",
+            )
+        if not taxiways:
+            return CheckResult(
+                "airports",
+                "fail",
+                f"airport taxiways index has 0 records: {taxiways_path}",
+                fix="rebuild via frontend/tools/build_airport_index.py --with-taxiways",
+            )
+        detail = f"{detail}, airport_taxiways.csv ({len(taxiways):,})"
+
+    return CheckResult("airports", "ok", f"{detail} — all load clean")
 
 
 def _check_settings_and_load(cfg: DoctorConfig) -> tuple[CheckResult, Any | None]:

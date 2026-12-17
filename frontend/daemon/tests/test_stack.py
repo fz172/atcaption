@@ -284,6 +284,7 @@ def test_stack_loads_from_explicit_config_dir_outside_repo(tmp_path, monkeypatch
     (cfg / "airport_coords.csv").write_text(INDEX_CSV)
     (cfg / "airport_runways.csv").write_text("ident,runways\nKAAA,07|25\n")
     (cfg / "airport_frequencies.csv").write_text("ident,frequencies\nKAAA,119.5\n")
+    (cfg / "airport_taxiways.csv").write_text("ident,taxiways\nKAAA,A|B|Y1|Y2|Z\n")
 
     repo_src = str(Path(__file__).resolve().parents[3] / "src")
     monkeypatch.chdir(tmp_path)  # outside repo root
@@ -293,5 +294,6 @@ def test_stack_loads_from_explicit_config_dir_outside_repo(tmp_path, monkeypatch
     assert s.active_airport == "Test Alpha"
     assert s.active_runways == ("07", "25")
     assert s.active_frequencies == ("119.5",)
+    assert s.active_taxiways == ("A", "B", "Y1", "Y2", "Z")
     assert "roger wilco" in s.hotwords
     assert "Cessna 182" in s.hotwords

@@ -110,23 +110,27 @@ uv run atcaption-train segment \
 ```
 
 ### Step 3: Generate Draft Transcripts (`atcaption-train transcribe`)
-Runs a pluggable transcription backend over `segments_manifest.csv` using the generic US FAA radio prompt (`--prompt` overrides it with custom text). On Apple Silicon Macs, add `--device mps` with `faster-whisper` for ~4× faster inference. Output CSVs flush per clip so interrupted runs can resume with `--resume`.
+Defaults to the **latest released CrispASR model** (`releases/model/model-q8_0.gguf`, reading metadata from `releases/model/train_summary.json`) served persistently over HTTP with per-airport 5-layer hotwords from `config/`, chronological rolling session callsign memory, optional historical `--adsb` traces, and training-compatible post-processing (`--post-format training`, disabling `callsign_taxiway_compact` and `altimeter_format`). Output CSVs flush per clip so interrupted runs can resume with `--resume`.
 
 ```bash
-# Recommended local US-ATC teacher (auto-downloads & converts HF model to CT2 int8 once)
+# Default: latest released CrispASR model + config/ 5-layer hotwords + training post-processing
+uv run atcaption-train transcribe \
+  --manifest training/staging/dec11_2026_batch/segments_manifest.csv
+
+# With historical ADS-B traces + fallback airport for cockpit recordings (airport=UNKNOWN)
+uv run atcaption-train transcribe \
+  --manifest training/staging/dec11_2026_batch/segments_manifest.csv \
+  --default-airport KE16 \
+  --adsb path/to/adsb_traces.json \
+  --out training/staging/dec11_2026_batch/drafts/v8_all_dec11.csv
+
+# Optional secondary comparison backend (e.g., faster-whisper ATC model for --compare-csv)
 uv run atcaption-train transcribe \
   --manifest training/staging/segments_manifest.csv \
   --backend faster-whisper \
   --model jeffreysuu/whisper-atc-finetuned \
   --airport KPAO \
   --out training/staging/drafts/jeffreysuu_kpao.csv
-
-# Fast Whisper small.en baseline pass
-uv run atcaption-train transcribe \
-  --manifest training/staging/cockpit/segments_manifest.csv \
-  --backend faster-whisper \
-  --model small.en \
-  --out training/staging/cockpit/drafts/small_en_full.csv
 
 # Stratified test sample across all source files (--limit + --sample-evenly)
 uv run atcaption-train transcribe \

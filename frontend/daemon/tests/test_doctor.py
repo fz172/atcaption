@@ -343,9 +343,13 @@ def test_airports_ok(tmp_path):
     (tmp_path / "airport_frequencies.csv").write_text(
         "ident,frequencies\nKPHF,118.7\n", encoding="utf-8"
     )
+    (tmp_path / "airport_taxiways.csv").write_text(
+        "ident,taxiways\nKPHF,A|B|C\n", encoding="utf-8"
+    )
     r = check_airports(DoctorConfig(config_dir=tmp_path))
     assert r.status == "ok" and "airport_coords.csv (1)" in r.detail
     assert "airport_runways.csv (1)" in r.detail and "airport_frequencies.csv (1)" in r.detail
+    assert "airport_taxiways.csv (1)" in r.detail
 
 
 def test_airports_missing_or_empty_runways_and_frequencies_fail(tmp_path):
@@ -368,6 +372,13 @@ def test_airports_missing_or_empty_runways_and_frequencies_fail(tmp_path):
     (tmp_path / "airport_frequencies.csv").write_text("ident,frequencies\n", encoding="utf-8")
     r_empty_freq = check_airports(DoctorConfig(config_dir=tmp_path))
     assert r_empty_freq.status == "fail" and "0 records" in r_empty_freq.detail
+
+    (tmp_path / "airport_frequencies.csv").write_text(
+        "ident,frequencies\nKPHF,118.7\n", encoding="utf-8"
+    )
+    (tmp_path / "airport_taxiways.csv").write_text("ident,taxiways\n", encoding="utf-8")
+    r_empty_twy = check_airports(DoctorConfig(config_dir=tmp_path))
+    assert r_empty_twy.status == "fail" and "0 records" in r_empty_twy.detail
 
 
 def test_gdl90_probe_modes():

@@ -30,6 +30,7 @@ def test_builtin_plugins_auto_discovered_and_sorted():
         "atc_phrase_cleanup",
         "airport_name_repair",
         "adsb_callsign_cleanup",
+        "taxiway_validator",
         "atc_physics_grammar",
         "frequency_validator",
         "altimeter_format",
@@ -525,3 +526,150 @@ def test_p413_atc_physics_grammar_headings_squawks_and_altimeters():
     assert pp.run_postprocess("Altimeter 30299.", mode="display") == "Altimeter 30.29."
     assert pp.run_postprocess("Altimeter 33029.", mode="display") == "Altimeter 30.29."
     assert pp.run_postprocess("Altimeter 12992.", mode="display") == "Altimeter 29.92."
+
+
+def test_p414_sierra_zero_confusion_and_guards():
+    ctx = PostProcessContext(mode="display", nearby_callsigns=("N5200Z",))
+    assert pp.run_postprocess("Sierra Sierra Zulu runway 31 clear to land.", context=ctx) == (
+        "00Z Runway 31 cleared to land."
+    )
+    assert pp.run_postprocess("0 Sierra Zulu runway 31 clear to land.", context=ctx) == (
+        "00Z Runway 31 cleared to land."
+    )
+    assert pp.run_postprocess("Sierra 0 Zulu holding short.", context=ctx) == (
+        "00Z holding short."
+    )
+    assert pp.run_postprocess("520 Sierra Zulu inbound.", context=ctx) == "5200Z inbound."
+
+    # Guard: never corrupt genuine <digits>SZ tail when N530SZ is active
+    ctx_sz = PostProcessContext(mode="display", nearby_callsigns=("N5200Z", "N530SZ"))
+    assert pp.run_postprocess("530 Sierra Zulu inbound.", context=ctx_sz) == "530SZ inbound."
+
+    # Guard: no active 00Z tail, ambiguous 00Z tails, or ATIS cue -> leave unchanged
+    assert (
+        pp.run_postprocess(
+            "Sierra Sierra Zulu runway 31.",
+            context=PostProcessContext(mode="display", nearby_callsigns=("N172EL",)),
+        )
+        == "Sierra Sierra Zulu Runway 31."
+    )
+    assert (
+        pp.run_postprocess(
+            "Sierra Sierra Zulu runway 31.",
+            context=PostProcessContext(mode="display", nearby_callsigns=("N5200Z", "N700Z")),
+        )
+        == "Sierra Sierra Zulu Runway 31."
+    )
+    assert pp.run_postprocess("With information Sierra Zulu inbound.", context=ctx) == (
+        "With information Sierra Zulu inbound."
+    )
+
+
+def test_p414_taxiway_validator_and_guards():
+    ctx_kpao = PostProcessContext(
+        mode="display",
+        active_airport="Palo Alto",
+        nearby_airports=("Palo Alto", "San Carlos"),
+        active_taxiways=(
+            "B", "C", "E", "F", "G", "H", "J", "K", "L", "M", "N",
+            "P", "Q", "R", "S", "T", "U", "V", "W", "Y", "Y1", "Y2", "Z",
+        ),
+    )
+    assert pp.run_postprocess("Zulu X-ray 2 monitor ground.", context=ctx_kpao) == (
+        "Z Y2 monitor ground."
+    )
+    assert pp.run_postprocess("Juliett 2 Juliett over to ground.", context=ctx_kpao) == (
+        "Y2 J over to ground."
+    )
+    assert pp.run_postprocess("Hold short Yankee 1.", context=ctx_kpao) == "Hold short Y1."
+    # Airport-scope guard: other airport named -> do not snap using KPAO taxiways
+    assert pp.run_postprocess("San Carlos taxi via X-ray 2.", context=ctx_kpao) == (
+        "San Carlos taxi via X2."
+    )
+    # Tail numbers and non-taxiway cues untouched
+    assert pp.run_postprocess("November 2 X-ray monitor ground.", context=ctx_kpao) == (
+        "N2X monitor ground."
+    )
+
+    # Airline callsign "Delta 30" untouched while explicit taxiway "turn left Delta 4" valid
+    ctx_klgb = PostProcessContext(
+        mode="display",
+        active_airport="Long Beach",
+        active_taxiways=("A", "B", "C", "C1", "C2", "D", "D1", "D2", "D3", "D4", "D5", "E", "J", "K", "L"),
+    )
+    assert pp.run_postprocess("Traffic Delta 30 on final.", context=ctx_klgb) == (
+        "Traffic Delta 30 on final."
+    )
+    assert pp.run_postprocess("Turn left on Delta 4 contact ground.", context=ctx_klgb) == (
+        "Turn left on D4 contact ground."
+    )
+    # Ambiguous digit with multiple phonetic neighbors untouched
+    assert pp.run_postprocess("Taxi via Quebec 2.", context=ctx_klgb) == "Taxi via Q2."
+    # Without active_taxiways, X-ray 2 is not rewritten
+    assert pp.run_postprocess(
+        "Zulu X-ray 2 monitor ground.", context=PostProcessContext(mode="display")
+    ) == "Z X2 monitor ground."
+
+
+def test_p414_nbest_reranker_and_daemon_wiring():
+    from atcaption_daemon.pipeline.output import process_final
+    from atcaption_daemon.stt.server_backend import _parse_response
+
+    ctx = PostProcessContext(
+        mode="display",
+        active_airport="Palo Alto",
+        active_runways=("13", "31"),
+        active_frequencies=("118.6", "125.0"),
+        active_taxiways=("Y", "Y1", "Y2", "Z"),
+        nearby_callsigns=("N5200Z", "SWA1226"),
+    )
+    res1 = pp.rerank_candidates(
+        [
+            ("Palo Alto runway 25 taxi via Bravo 3", -0.1),
+            ("Palo Alto runway 31 taxi via Yankee 2", -0.3),
+        ],
+        ctx,
+    )
+    assert res1.best_index == 1
+    assert res1.best_text == "Palo Alto Runway 31 taxi via Y2"
+
+    res2 = pp.rerank_candidates(
+        [
+            ("Tower southwest 1280 contact 118.5", -0.1),
+            ("Tower Southwest 1226 contact 118.6", -0.2),
+        ],
+        ctx,
+    )
+    assert res2.best_index == 1
+    assert res2.best_text == "Tower Southwest 1226 contact 118.6"
+
+    # Penalize non-octal squawk vs valid octal squawk
+    res_sq = pp.rerank_candidates(
+        [("Squawk 5182", -0.1), ("Squawk 5142", -0.2)],
+        PostProcessContext(mode="display"),
+    )
+    assert res_sq.best_index == 1
+
+    # Equal domain scores break ties in favor of lowest original index
+    res_tie = pp.rerank_candidates(
+        [("Roger wilco", -0.5), ("Wilco roger", -0.5)],
+        ctx,
+    )
+    assert res_tie.best_index == 0
+
+    parsed = _parse_response(
+        {
+            "text": "runway 21",
+            "candidates": [
+                {"text": "runway 21", "score": -0.1},
+                {"text": "runway 31", "score": -0.2},
+            ],
+        },
+        latency_sec=0.05,
+    )
+    assert parsed.candidates == (("runway 21", -0.1), ("runway 31", -0.2))
+    assert _parse_response({"text": "hello"}, latency_sec=0.01).candidates == ()
+
+    final = process_final("runway 21", context=ctx, candidates=parsed.candidates)
+    assert final.text == "Runway 31"
+    assert final.raw == "runway 31"

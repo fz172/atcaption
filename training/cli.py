@@ -60,9 +60,47 @@ def _cmd_segment(args: argparse.Namespace) -> None:
 
 
 def _cmd_transcribe(args: argparse.Namespace) -> None:
+    if args.backend == "crispasr":
+        from training.draft_pipeline import run_crispasr_draft_transcription
+
+        if args.no_post_normalize or args.post_format == "none":
+            eff_post_format = "none"
+        else:
+            eff_post_format = args.post_format or "training"
+
+        run_crispasr_draft_transcription(
+            args.manifest,
+            model=args.model,
+            out=args.out,
+            airport=args.airport,
+            facility=args.facility,
+            start_sec=args.start_sec,
+            end_sec=args.end_sec,
+            clip_id=args.clip_id,
+            limit=args.limit,
+            sample_evenly=args.sample_evenly,
+            resume=args.resume,
+            beam_size=resolve_beam_size(args.beam_size, args.backend),
+            transcript_mode=args.transcript_mode,
+            config_dir=args.config_dir,
+            hotwords=args.hotwords,
+            hotwords_files=args.hotwords_file,
+            hotword_radius_nm=args.hotword_radius,
+            hotwords_boost=args.hotwords_boost,
+            use_hotwords=not args.no_hotwords,
+            default_airport=args.default_airport,
+            adsb_files=args.adsb or (),
+            post_format=eff_post_format,
+        )
+        return
+
+    if not args.model:
+        raise ValueError(f"--model is required when --backend is {args.backend!r}.")
+
     from atcaption.manifest_jobs import run_manifest_transcription
     from training.transcribers import create_teacher_transcriber
 
+    tmode = args.transcript_mode or ("clean" if args.backend in ("cohere-transcribe", "cohere") else "verbatim")
     run_manifest_transcription(
         args.manifest,
         args.backend,
@@ -74,7 +112,7 @@ def _cmd_transcribe(args: argparse.Namespace) -> None:
             device=args.device,
             compute_type=args.compute_type,
             beam_size=resolve_beam_size(args.beam_size, args.backend),
-            transcript_mode=args.transcript_mode,
+            transcript_mode=tmode,
             hotwords=args.hotwords,
             hotwords_files=args.hotwords_file,
         ),
@@ -332,11 +370,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_tr.add_argument("--manifest", type=Path, default=Path("training/staging/segments_manifest.csv"))
     p_tr.add_argument(
         "--backend",
-        required=True,
+        default="crispasr",
         choices=list(TEACHER_BACKENDS),
-        help="Teacher/eval backend (crispasr delegates to the shared production backend)",
+        help="Teacher/eval backend (default: crispasr using latest releases/model/ GGUF)",
     )
-    p_tr.add_argument("--model", required=True, help="HF repo ID, CT2 path, Whisper size, GGUF path, or Gemini model name")
+    p_tr.add_argument(
+        "--model",
+        default=None,
+        help="Model path/ID (for crispasr, defaults to latest released model under releases/model/)",
+    )
     p_tr.add_argument("--out", type=Path, default=None, help="Output draft CSV path")
     p_tr.add_argument("--airport", action="append", help="Filter clips by airport code (repeatable)")
     p_tr.add_argument("--facility", action="append", help="Filter clips by facility (e.g., Twr, Gnd)")
@@ -346,23 +388,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_tr.add_argument("--limit", type=int, default=None, help="Maximum number of clips to transcribe")
     p_tr.add_argument("--sample-evenly", action="store_true", help="Spread --limit evenly across source files")
     p_tr.add_argument("--resume", action="store_true", help="Skip clip_ids already present in --out")
-    p_tr.add_argument("--prompt", type=str, default=None, help="Override automatic airport initial prompt")
+    p_tr.add_argument("--prompt", type=str, default=None, help="Override automatic airport initial prompt (legacy backends)")
     p_tr.add_argument("--models-dir", type=Path, default=Path("models"), help="Cache directory for CT2 models")
     p_tr.add_argument("--device", type=str, default="cpu", help="faster-whisper device (cpu/auto)")
     p_tr.add_argument("--compute-type", type=str, default="int8", help="faster-whisper compute/quantization type")
     p_tr.add_argument("--beam-size", type=int, default=None,
                       help="Beam width (default: 1 for crispasr - hotwords require greedy; 5 otherwise)")
-    p_tr.add_argument("--transcript-mode", type=str, default="verbatim",
-                      help="Cohere Transcribe output mode: verbatim or clean (Cohere backends; ignored by others)")
+    p_tr.add_argument("--transcript-mode", type=str, default=None,
+                      help="Cohere Transcribe output mode: clean or verbatim (default: clean for crispasr/cohere)")
+    p_tr.add_argument("--config-dir", type=Path, default=Path("config"),
+                      help="Config directory with hotwords & airport/runway/frequency/taxiway CSVs")
     p_tr.add_argument("--hotwords", type=str, default=None,
-                      help="Comma-separated hotwords for CrispASR greedy decoding biasing")
+                      help="Comma-separated hotwords overriding auto config/ hotword stack")
     p_tr.add_argument("--hotwords-file", type=Path, action="append", default=None,
-                      help="Hotword file(s), one phrase per line (CrispASR; requires --beam-size 1). "
-                           "Repeatable: files are concatenated (e.g. generic ATC base + airport overlay)")
+                      help="Hotword file(s), one phrase per line (overrides auto config/ hotword stack)")
+    p_tr.add_argument("--hotword-radius", type=float, default=50.0,
+                      help="Airport overlay radius in nm around each manifest airport (default: 50)")
+    p_tr.add_argument("--hotwords-boost", type=float, default=2.0,
+                      help="CrispASR logit boost for hotwords (default: 2.0)")
+    p_tr.add_argument("--no-hotwords", action="store_true",
+                      help="Disable automatic 5-layer hotword injection for crispasr")
+    p_tr.add_argument("--default-airport", type=str, default=None,
+                      help="Fallback airport code (e.g. KE16) for clips whose manifest airport is UNKNOWN")
+    p_tr.add_argument("--adsb", type=Path, action="append", default=None,
+                      help="Optional adsblol trace JSON file(s) for historical ADS-B callsign repair")
+    p_tr.add_argument("--post-format", choices=("training", "display", "eval", "none"), default=None,
+                      help="Post-processing mode (default for crispasr: training = display minus callsign/taxiway compact & altimeter dot)")
     p_tr.add_argument("--post-normalize", action="store_true",
-                      help="Apply the production output post-processor (ATC spoken-number conversion + "
-                           "known mishearing fixes, lowercased) to normalized_transcription; "
-                           "draft_transcription stays raw")
+                      help="Enable post-processing on non-crispasr backends")
+    p_tr.add_argument("--no-post-normalize", action="store_true",
+                      help="Skip post-processing for crispasr (normalized_transcription = cleaned raw draft)")
     p_tr.set_defaults(func=_cmd_transcribe)
 
     # captions

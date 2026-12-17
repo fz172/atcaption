@@ -24,7 +24,7 @@ install of the heavy distribution).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Sequence
 
 from atcaption_daemon import shared
 
@@ -58,8 +58,24 @@ def process_final(
     context: Any | None = None,
     mode: str = "display",
     pipeline: Any | None = None,
+    candidates: Sequence[tuple[str, float]] = (),
 ) -> ProcessedTranscript:
     """Full finals path: guard (duration-capped) → plugin post-process (§6.5, B4)."""
+    if len(candidates) > 1:
+        pp_mod = shared.postprocess_module(src_dir)
+        effective_ctx = context if context is not None else pp_mod.PostProcessContext(mode=mode)
+        guarded_cands: list[tuple[str, float]] = []
+        truncated_any = False
+        for cand_text, cand_score in candidates:
+            guarded_text, truncated = shared.guard_transcript(
+                cand_text, src_dir, duration_sec=duration_sec
+            )
+            truncated_any = truncated_any or truncated
+            guarded_cands.append((guarded_text, float(cand_score)))
+        res = pp_mod.rerank_candidates(guarded_cands, effective_ctx, pipeline=pipeline)
+        raw_winner = candidates[res.best_index][0]
+        return ProcessedTranscript(raw=raw_winner, text=res.best_text, truncated=truncated_any)
+
     guarded, truncated = shared.guard_transcript(raw, src_dir, duration_sec=duration_sec)
     processed = shared.postprocess_text(
         guarded,

@@ -15,6 +15,13 @@ from .base import (
 from .plugins import load_builtin_plugins
 from .plugins.adsb_callsign import extract_high_confidence_n_tails
 from .plugins.callsign_taxiway_compact import expand_compact_display
+from .reranker import (
+    Candidate,
+    CandidateScore,
+    RerankResult,
+    rerank_candidates,
+    score_atc_domain,
+)
 
 __all__ = [
     "Stage",
@@ -32,6 +39,11 @@ __all__ = [
     "run_postprocess",
     "extract_high_confidence_n_tails",
     "expand_compact_display",
+    "Candidate",
+    "CandidateScore",
+    "RerankResult",
+    "score_atc_domain",
+    "rerank_candidates",
 ]
 
 DEFAULT_REGISTRY = PluginRegistry()
@@ -92,6 +104,7 @@ def run_postprocess(
             nearby_airports=context.nearby_airports,
             active_runways=context.active_runways,
             active_frequencies=context.active_frequencies,
+            active_taxiways=context.active_taxiways,
             callsign=context.callsign,
             nearby_callsigns=context.nearby_callsigns,
             duration_sec=context.duration_sec,

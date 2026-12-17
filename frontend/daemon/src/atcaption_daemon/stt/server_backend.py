@@ -100,6 +100,7 @@ class TranscriptionResult:
     audio_duration_sec: float | None
     latency_sec: float
     backend: str | None = None
+    candidates: tuple[tuple[str, float], ...] = ()
 
 
 class ServerTranscriber:
@@ -323,6 +324,25 @@ def _http_error(status: int, reason: str, raw: bytes) -> InferenceError:
     return InferenceError(status, message)
 
 
+def _parse_candidates(doc: dict[str, Any]) -> tuple[tuple[str, float], ...]:
+    raw = doc.get("candidates")
+    if raw is None:
+        raw = doc.get("alternatives")
+    if not isinstance(raw, list):
+        return ()
+    out: list[tuple[str, float]] = []
+    for item in raw:
+        if isinstance(item, dict):
+            text = str(item.get("text", "")).strip()
+            raw_score = item.get("score", item.get("logprob", 0.0))
+            score = float(raw_score) if isinstance(raw_score, (int, float)) else 0.0
+            if text:
+                out.append((text, score))
+        elif isinstance(item, str) and item.strip():
+            out.append((item.strip(), 0.0))
+    return tuple(out)
+
+
 def _parse_response(doc: dict[str, Any], *, latency_sec: float) -> TranscriptionResult:
     if not isinstance(doc, dict):
         raise InferenceError(200, f"unexpected response shape: {type(doc).__name__}")
@@ -342,4 +362,5 @@ def _parse_response(doc: dict[str, Any], *, latency_sec: float) -> Transcription
         audio_duration_sec=float(duration) if isinstance(duration, (int, float)) else None,
         latency_sec=latency_sec,
         backend=str(doc["backend"]) if doc.get("backend") else None,
+        candidates=_parse_candidates(doc),
     )

@@ -60,6 +60,7 @@ AIRLINES_HOTWORDS_FILE = overlay_mod.AIRLINES_HOTWORDS_FILE
 AIRPORT_INDEX_FILE = overlay_mod.AIRPORT_INDEX_FILE
 AIRPORT_RUNWAYS_FILE = overlay_mod.CONFIG_DIR / "airport_runways.csv"
 AIRPORT_FREQUENCIES_FILE = overlay_mod.CONFIG_DIR / "airport_frequencies.csv"
+AIRPORT_TAXIWAYS_FILE = overlay_mod.CONFIG_DIR / "airport_taxiways.csv"
 
 _LOG = logging.getLogger("atcaption_daemon.hotwords.stack")
 _UNSET: Any = object()
@@ -115,6 +116,7 @@ class HotwordStack:
     overlay_airports: tuple[str, ...] = ()
     active_runways: tuple[str, ...] = ()
     active_frequencies: tuple[str, ...] = ()
+    active_taxiways: tuple[str, ...] = ()
 
     def __bool__(self) -> bool:
         return bool(self.hotwords)
@@ -187,6 +189,7 @@ class HotwordStackManager:
         index_file: Path | Any = _UNSET,
         runways_file: Path | None | Any = _UNSET,
         frequencies_file: Path | None | Any = _UNSET,
+        taxiways_file: Path | None | Any = _UNSET,
         boost: float = DEFAULT_BOOST,
         top_k: int = overlay_mod.DEFAULT_TOP_K,
         src_dir: str | None = None,
@@ -207,6 +210,9 @@ class HotwordStackManager:
         resolved_frequencies: Path | None = (
             base / "airport_frequencies.csv" if frequencies_file is _UNSET else frequencies_file
         )
+        resolved_taxiways: Path | None = (
+            base / "airport_taxiways.csv" if taxiways_file is _UNSET else taxiways_file
+        )
         self._atc = _parse_hotword_file(atc_path)
         self._airlines = _parse_hotword_file(airlines_path)
         self._mod = airports_mod if airports_mod is not None else overlay_mod.find_airports_module(src_dir)
@@ -215,6 +221,7 @@ class HotwordStackManager:
         self._by_ident: dict[str, object] = {}
         self._runways_by_ident: dict[str, tuple[str, ...]] = {}
         self._frequencies_by_ident: dict[str, tuple[str, ...]] = {}
+        self._taxiways_by_ident: dict[str, tuple[str, ...]] = {}
         if load_index:
             if not index_path.is_file():
                 raise FileNotFoundError(
@@ -237,6 +244,9 @@ class HotwordStackManager:
             if resolved_frequencies is not None and hasattr(self._mod, "load_frequencies_index"):
                 for k, v in self._mod.load_frequencies_index(resolved_frequencies).items():
                     self._frequencies_by_ident.setdefault(k, v)
+            if resolved_taxiways is not None and hasattr(self._mod, "load_taxiways_index"):
+                for k, v in self._mod.load_taxiways_index(resolved_taxiways).items():
+                    self._taxiways_by_ident.setdefault(k, v)
         self._boost = float(boost)
         self._top_k = int(top_k)
 
@@ -315,6 +325,7 @@ class HotwordStackManager:
         active_airport: str | None = None
         active_runways: tuple[str, ...] = ()
         active_frequencies: tuple[str, ...] = ()
+        active_taxiways: tuple[str, ...] = ()
         if location is not None:
             if self._overlay_records:
                 ov = overlay_mod.generate_overlay(
@@ -335,12 +346,14 @@ class HotwordStackManager:
                 active_airport = self._mod.hotword_phrase(active_rec.spoken_name)
                 active_runways = self._lookup_runways(active_rec.ident)
                 active_frequencies = self._lookup_frequencies(active_rec.ident)
+                active_taxiways = self._lookup_taxiways(active_rec.ident)
             else:
                 if overlay_airports:
                     active_airport = overlay_airports[0]
                 if location.ident:
                     active_runways = self._lookup_runways(location.ident)
                     active_frequencies = self._lookup_frequencies(location.ident)
+                    active_taxiways = self._lookup_taxiways(location.ident)
                 elif self._overlay_records:
                     nearest = self._mod.find_airports_near(
                         self._overlay_records,
@@ -353,6 +366,7 @@ class HotwordStackManager:
                     if nearest:
                         active_runways = self._lookup_runways(nearest[0][0].ident)
                         active_frequencies = self._lookup_frequencies(nearest[0][0].ident)
+                        active_taxiways = self._lookup_taxiways(nearest[0][0].ident)
 
         # Layer 4: ownship callsign (B2 — always present when set).
         if callsign:
@@ -374,6 +388,7 @@ class HotwordStackManager:
             overlay_airports=overlay_airports,
             active_runways=active_runways,
             active_frequencies=active_frequencies,
+            active_taxiways=active_taxiways,
         )
 
     def _lookup_runways(self, ident: str) -> tuple[str, ...]:
@@ -388,4 +403,11 @@ class HotwordStackManager:
             freqs = self._frequencies_by_ident.get(cand)
             if freqs:
                 return freqs
+        return ()
+
+    def _lookup_taxiways(self, ident: str) -> tuple[str, ...]:
+        for cand in overlay_mod.ident_candidates(ident):
+            twys = self._taxiways_by_ident.get(cand)
+            if twys:
+                return twys
         return ()

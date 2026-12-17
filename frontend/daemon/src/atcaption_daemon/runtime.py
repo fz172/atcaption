@@ -934,11 +934,17 @@ class DaemonRuntime:
             nearby_airports=getattr(stack, "overlay_airports", ()),
             active_runways=getattr(stack, "active_runways", ()),
             active_frequencies=getattr(stack, "active_frequencies", ()),
+            active_taxiways=getattr(stack, "active_taxiways", ()),
             callsign=callsign or None,
             nearby_callsigns=self._active_nearby_callsigns(),
             duration_sec=duration,
         )
-        proc = process_final(result.text, duration_sec=duration, context=ctx)
+        proc = process_final(
+            result.text,
+            duration_sec=duration,
+            context=ctx,
+            candidates=getattr(result, "candidates", ()),
+        )
         self._session_callsigns.observe(proc.text)
         t_final = time.monotonic()
         e2e_ms_exact = max(0.0, (t_final - p.t_submit) * 1000.0)

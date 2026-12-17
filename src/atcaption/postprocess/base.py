@@ -50,6 +50,7 @@ class PostProcessContext:
     nearby_airports: tuple[str, ...] = ()
     active_runways: tuple[str, ...] = ()
     active_frequencies: tuple[str, ...] = ()
+    active_taxiways: tuple[str, ...] = ()
     callsign: str | None = None
     nearby_callsigns: tuple[str, ...] = ()
     duration_sec: float | None = None
