@@ -142,3 +142,46 @@ def test_postprocess_module_isolated_b10_load(monkeypatch):
     spec.loader.exec_module(mod)
     assert "awos_dewpoint" in mod.list_plugins()
     assert mod.run_postprocess("altimeter 3029", mode="display") == "Altimeter 30.29"
+
+
+def test_postprocess_strategy1_and_strategy2_via_shared_loader(monkeypatch):
+    import importlib
+    import sys
+    from pathlib import Path
+
+    # Strategy 1: normal import must resolve atcaption.postprocess (not .__init__).
+    pp = shared.postprocess_module()
+    assert pp.__name__ == "atcaption.postprocess"
+
+    # Strategy 2: simulate Pi venv where `atcaption.*` is not installed; load via src_dir.
+    repo_src = Path(pp.__file__).resolve().parents[2]
+    assert (repo_src / "atcaption" / "postprocess" / "__init__.py").is_file()
+
+    real_import_module = importlib.import_module
+
+    def blocked_import(name: str, package: str | None = None):
+        if name == "atcaption" or name.startswith("atcaption."):
+            raise ImportError(f"simulated missing atcaption distribution: {name}")
+        return real_import_module(name, package)
+
+    shared._load_module.cache_clear()
+    monkeypatch.setattr(importlib, "import_module", blocked_import)
+    sys.modules.pop("atcaption_shared_postprocess", None)
+    try:
+        loaded = shared._load_module("postprocess", str(repo_src))
+        plugins = loaded.list_plugins()
+        for expected in (
+            "awos_dewpoint",
+            "adsb_callsign_cleanup",
+            "callsign_taxiway_compact",
+            "frequency_validator",
+            "atc_phrase_cleanup",
+        ):
+            assert expected in plugins
+        assert (
+            loaded.run_postprocess("Cessna 6539 Hotel, altimeter 3029", mode="display")
+            == "Cessna 6539H, altimeter 30.29"
+        )
+    finally:
+        sys.modules.pop("atcaption_shared_postprocess", None)
+        shared._load_module.cache_clear()

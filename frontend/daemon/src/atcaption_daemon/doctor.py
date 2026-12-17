@@ -45,6 +45,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -62,6 +63,7 @@ __all__ = [
     "CheckResult",
     "DoctorConfig",
     "DoctorReport",
+    "check_gdl90",
     "doctor_main",
     "format_doctor_report",
     "parse_arecord_list",
@@ -161,6 +163,12 @@ class DoctorConfig:
     #: Directory holding atc_hotwords.txt / aircraft_airlines_hotwords.txt /
     #: airport_coords.csv (default: the repo's ``config/``).
     config_dir: Path | None = None
+    #: Source dir of the shared atcaption package (B10 / --atcaption-src).
+    atcaption_src: Path | None = None
+    #: Optional GDL 90 UDP address override ("host:port" or "off").
+    gdl90_addr: str | None = None
+    #: Seconds to wait for a live GDL 90 UDP packet during probe.
+    gdl90_probe_sec: float = 0.5
     #: Explicit VERSION manifest (default: discovery — see :func:`_find_version_manifest`).
     version_path: Path | None = None
     #: Skip the slow parts (model sha256, crispasr ``--version`` probe).
@@ -399,33 +407,105 @@ def check_hotwords(cfg: DoctorConfig) -> CheckResult:
 
 
 def check_airports(cfg: DoctorConfig) -> CheckResult:
-    from atcaption_daemon.hotwords.overlay import load_airport_records
+    from atcaption_daemon import shared
 
-    path = (Path(cfg.config_dir) if cfg.config_dir else REPO_ROOT / "config") / "airport_coords.csv"
-    if not path.is_file():
-        return CheckResult(
-            "airports",
-            "fail",
-            f"airport index not found: {path}",
-            fix="stage config/airport_coords.csv (the GPS-driven overlay needs it)",
-        )
+    base = Path(cfg.config_dir) if cfg.config_dir else REPO_ROOT / "config"
+    src_dir = str(cfg.atcaption_src) if cfg.atcaption_src else None
     try:
-        records = load_airport_records(path)
+        mod = shared.airports_module(src_dir)
     except Exception as exc:  # noqa: BLE001 — doctor reports, never crashes
         return CheckResult(
             "airports",
             "fail",
-            f"airport index unreadable ({path}): {exc}",
+            f"shared airports module failed to load: {exc}",
+            fix="pass --atcaption-src or install shared atcaption modules",
+        )
+
+    coords_path = base / "airport_coords.csv"
+    if not coords_path.is_file():
+        return CheckResult(
+            "airports",
+            "fail",
+            f"airport index not found: {coords_path}",
+            fix="stage config/airport_coords.csv (the GPS-driven overlay needs it)",
+        )
+    try:
+        records = mod.load_airport_index(coords_path)
+    except Exception as exc:  # noqa: BLE001 — doctor reports, never crashes
+        return CheckResult(
+            "airports",
+            "fail",
+            f"airport index unreadable ({coords_path}): {exc}",
             fix="check the CSV header/lat/lon columns — rebuild via frontend/tools/build_airport_index.py",
         )
     if not records:
         return CheckResult(
             "airports",
             "fail",
-            f"airport index has 0 records: {path}",
+            f"airport index has 0 records: {coords_path}",
             fix="rebuild via frontend/tools/build_airport_index.py",
         )
-    return CheckResult("airports", "ok", f"{path.name} — {len(records):,} records, loads clean")
+
+    runways_path = base / "airport_runways.csv"
+    if not runways_path.is_file():
+        return CheckResult(
+            "airports",
+            "fail",
+            f"airport runways index not found: {runways_path}",
+            fix="generate via frontend/tools/build_airport_index.py",
+        )
+    try:
+        runways = mod.load_runways_index(runways_path) if hasattr(mod, "load_runways_index") else {}
+    except Exception as exc:  # noqa: BLE001
+        return CheckResult(
+            "airports",
+            "fail",
+            f"airport runways index unreadable ({runways_path}): {exc}",
+            fix="rebuild via frontend/tools/build_airport_index.py",
+        )
+    if not runways:
+        return CheckResult(
+            "airports",
+            "fail",
+            f"airport runways index has 0 records: {runways_path}",
+            fix="rebuild via frontend/tools/build_airport_index.py",
+        )
+
+    freqs_path = base / "airport_frequencies.csv"
+    if not freqs_path.is_file():
+        return CheckResult(
+            "airports",
+            "fail",
+            f"airport frequencies index not found: {freqs_path}",
+            fix="generate via frontend/tools/build_airport_index.py --with-frequencies",
+        )
+    try:
+        freqs = (
+            mod.load_frequencies_index(freqs_path)
+            if hasattr(mod, "load_frequencies_index")
+            else {}
+        )
+    except Exception as exc:  # noqa: BLE001
+        return CheckResult(
+            "airports",
+            "fail",
+            f"airport frequencies index unreadable ({freqs_path}): {exc}",
+            fix="rebuild via frontend/tools/build_airport_index.py --with-frequencies",
+        )
+    if not freqs:
+        return CheckResult(
+            "airports",
+            "fail",
+            f"airport frequencies index has 0 records: {freqs_path}",
+            fix="rebuild via frontend/tools/build_airport_index.py --with-frequencies",
+        )
+
+    return CheckResult(
+        "airports",
+        "ok",
+        f"airport_coords.csv ({len(records):,}), airport_runways.csv ({len(runways):,}), "
+        f"airport_frequencies.csv ({len(freqs):,}) — all load clean",
+    )
 
 
 def _check_settings_and_load(cfg: DoctorConfig) -> tuple[CheckResult, Any | None]:
@@ -724,6 +804,82 @@ def check_version(
     )
 
 
+def check_gdl90(cfg: DoctorConfig, *, settings: Any = _UNSET) -> CheckResult:
+    """Warn-only probe for a Stratux / ``gen_gdl90`` UDP stream."""
+    from atcaption_daemon.gdl90 import (
+        DEFAULT_GDL90_HOST,
+        DEFAULT_GDL90_PORT,
+        iter_frames,
+        parse_gdl90_addr,
+    )
+
+    host = DEFAULT_GDL90_HOST
+    port = DEFAULT_GDL90_PORT
+    if cfg.gdl90_addr is not None:
+        try:
+            parsed = parse_gdl90_addr(cfg.gdl90_addr)
+        except ValueError as exc:
+            return CheckResult("gdl90", "warn", f"invalid GDL 90 address ({exc})")
+        if parsed is None:
+            return CheckResult("gdl90", "skip", "GDL 90 disabled (--gdl90-addr off)")
+        host, port = parsed
+    else:
+        loaded = None if settings is _UNSET else settings
+        if settings is _UNSET:
+            from atcaption_daemon.settings import SettingsStore
+
+            settings_path = Path(cfg.settings_path) if cfg.settings_path else default_settings_path()
+            if settings_path.is_file():
+                loaded = SettingsStore(settings_path).load()
+        if loaded is not None:
+            if not getattr(loaded, "gdl90_enabled", True):
+                return CheckResult("gdl90", "skip", "GDL 90 disabled in settings")
+            host = getattr(loaded, "gdl90_host", DEFAULT_GDL90_HOST)
+            port = int(getattr(loaded, "gdl90_port", DEFAULT_GDL90_PORT))
+
+    if cfg.quick:
+        return CheckResult("gdl90", "ok", f"udp://{host}:{port} configured (live probe skipped: --quick)")
+
+    probe_sec = max(0.05, float(cfg.gdl90_probe_sec))
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        reuse_port = getattr(socket, "SO_REUSEPORT", None)
+        if reuse_port is not None:
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, reuse_port, 1)
+            except OSError:
+                pass
+        sock.bind((host, port))
+        deadline = time.monotonic() + probe_sec
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            sock.settimeout(rem)
+            try:
+                data, _ = sock.recvfrom(4096)
+            except socket.timeout:
+                break
+            if any(True for _ in iter_frames(data)):
+                return CheckResult("gdl90", "ok", f"udp://{host}:{port} — live GDL 90 feed detected")
+    except OSError as exc:
+        return CheckResult(
+            "gdl90",
+            "warn",
+            f"udp://{host}:{port} — probe unavailable ({exc}); manual airport fallback works",
+        )
+    finally:
+        sock.close()
+
+    return CheckResult(
+        "gdl90",
+        "warn",
+        f"udp://{host}:{port} — no GDL 90 packets seen in {probe_sec:g}s (Stratux offline; manual airport fallback works)",
+        fix="start Stratux gen_gdl90 or set airport manually in Settings",
+    )
+
+
 # ---------------------------------------------------------------------------
 # runner + report
 # ---------------------------------------------------------------------------
@@ -762,6 +918,7 @@ def run_doctor(cfg: DoctorConfig | None = None) -> DoctorReport:
         ("settings", _run_settings),
         ("socket", lambda: check_socket(cfg)),
         ("alsa", lambda: check_alsa(cfg, settings=loaded_settings[0])),
+        ("gdl90", lambda: check_gdl90(cfg, settings=loaded_settings[0])),
         ("version", lambda: check_version(cfg, manifest_path, manifest, fallback_version=fallback_version)),
     ]
     for name, fn in checks:
@@ -818,6 +975,8 @@ def build_doctor_parser():
     p.add_argument("--config", type=Path, default=None, help="settings JSON (default: user config)")
     p.add_argument("--socket", type=Path, default=None, help="IPC socket path (default: platform default)")
     p.add_argument("--config-dir", type=Path, default=None, help="hotword/airport config directory (default: repo config/)")
+    p.add_argument("--atcaption-src", type=Path, default=None, help="source dir of shared atcaption package (B10)")
+    p.add_argument("--gdl90-addr", default=None, help="GDL 90 UDP address to probe (host:port or 'off')")
     p.add_argument("--version-file", type=Path, default=None, help="VERSION manifest (default: discovery)")
     p.add_argument(
         "--quick",
@@ -834,12 +993,16 @@ def build_doctor_parser():
 
 def doctor_main(argv: list[str] | None = None) -> int:
     args = build_doctor_parser().parse_args(argv)
+    if args.atcaption_src is not None:
+        os.environ["ATCAPTION_SRC"] = str(args.atcaption_src)
     cfg = DoctorConfig(
         model=args.model,
         crispasr_bin=args.crispasr_bin,
         settings_path=args.config,
         socket_path=args.socket,
         config_dir=args.config_dir,
+        atcaption_src=args.atcaption_src,
+        gdl90_addr=args.gdl90_addr,
         version_path=args.version_file,
         quick=args.quick,
     )

@@ -61,6 +61,9 @@ class DaemonConfig:
     gdl90_traffic_ttl: float = 180.0
     gdl90_radius_nm: float = 20.0
     gdl90_stale_sec: float = 10.0
+    config_dir: Path | None = None
+    atcaption_src: Path | None = None
+    crispasr_threads: int | None = None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -126,6 +129,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="source dir of the shared atcaption package (fallback loader, B10)",
     )
+    p.add_argument(
+        "--config-dir",
+        type=Path,
+        default=None,
+        help="directory holding hotword files and airport CSVs (default: repo config/)",
+    )
+    p.add_argument(
+        "--crispasr-threads",
+        type=int,
+        default=None,
+        help="worker threads for crispasr --server (e.g. 3 on Pi 5 alongside gen_gdl90)",
+    )
     p.add_argument("--log-level", default="info", choices=("debug", "info", "warning", "error"))
     p.add_argument(
         "--stay-alive",
@@ -159,6 +174,14 @@ def resolve_config(args: argparse.Namespace) -> DaemonConfig:
             parse_gdl90_addr(args.gdl90_addr)
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
+    if args.config_dir is not None and not args.config_dir.is_dir():
+        raise SystemExit(f"--config-dir not found: {args.config_dir}")
+    if args.atcaption_src is not None and not args.atcaption_src.is_dir():
+        raise SystemExit(f"--atcaption-src not found: {args.atcaption_src}")
+    if args.crispasr_threads is not None and (
+        isinstance(args.crispasr_threads, bool) or args.crispasr_threads <= 0
+    ):
+        raise SystemExit(f"--crispasr-threads must be > 0, got {args.crispasr_threads}")
     return DaemonConfig(
         source=source,
         pacing=args.pacing,
@@ -176,6 +199,9 @@ def resolve_config(args: argparse.Namespace) -> DaemonConfig:
         gdl90_traffic_ttl=args.gdl90_traffic_ttl,
         gdl90_radius_nm=args.gdl90_radius_nm,
         gdl90_stale_sec=args.gdl90_stale_sec,
+        config_dir=args.config_dir,
+        atcaption_src=args.atcaption_src,
+        crispasr_threads=args.crispasr_threads,
     )
 
 
@@ -206,6 +232,12 @@ def report_plan(cfg: DaemonConfig) -> None:
         print(f"  gps device   : {cfg.gps_device} (CLI override)")
     if cfg.gdl90_addr:
         print(f"  gdl90 addr   : {cfg.gdl90_addr} (CLI override)")
+    if cfg.config_dir:
+        print(f"  config dir   : {cfg.config_dir} (CLI override)")
+    if cfg.atcaption_src:
+        print(f"  atcaption src: {cfg.atcaption_src} (CLI override)")
+    if cfg.crispasr_threads is not None:
+        print(f"  crispasr thr : {cfg.crispasr_threads} (CLI override)")
     if cfg.logs_dir:
         print(f"  logs dir     : {cfg.logs_dir} (CLI override)")
     print(f"  log level    : {cfg.log_level}")
@@ -221,11 +253,16 @@ def run_daemon(cfg: DaemonConfig) -> int:
     from atcaption_daemon.settings import SettingsStore
 
     # -- settings + hotwords ------------------------------------------------------
+    if cfg.atcaption_src is not None:
+        os.environ["ATCAPTION_SRC"] = str(cfg.atcaption_src)
     store = SettingsStore(cfg.config_path)
     settings = store.load()
     if store.corrupt:
         _LOG.warning("settings corrupt, using defaults: %s", store.last_load_error)
-    stacks = HotwordStackManager()
+    stacks = HotwordStackManager(
+        config_dir=cfg.config_dir,
+        src_dir=str(cfg.atcaption_src) if cfg.atcaption_src is not None else None,
+    )
 
     # -- audio source (§5/§7.3: the ONE platform seam) --------------------------------
     if cfg.source.startswith("alsa"):
@@ -239,7 +276,12 @@ def run_daemon(cfg: DaemonConfig) -> int:
         source = FileReplaySource([Path(cfg.source[5:])], pacing=cfg.pacing or None, loop=cfg.loop)
 
     # -- STT: supervised server + backend (shared wiring, launch.py) ------------------
-    stack = build_stt_stack(model=cfg.model_path, crispasr_bin=cfg.crispasr_bin, logger=_LOG)
+    stack = build_stt_stack(
+        model=cfg.model_path,
+        crispasr_bin=cfg.crispasr_bin,
+        threads=cfg.crispasr_threads,
+        logger=_LOG,
+    )
 
     # -- runtime + IPC ---------------------------------------------------------------------
     runtime = DaemonRuntime(

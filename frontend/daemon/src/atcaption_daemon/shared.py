@@ -76,6 +76,8 @@ def _load_module(short_name: str, src_dir: str | None) -> ModuleType:
         import importlib
 
         full = rel[: -len(".py")].replace("/", ".")
+        if full.endswith(".__init__"):
+            full = full[: -len(".__init__")]
         return importlib.import_module(full)
     except ImportError:
         pass

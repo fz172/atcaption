@@ -38,6 +38,7 @@ from atcaption_daemon.doctor import (
     check_alsa,
     check_airports,
     check_crispasr,
+    check_gdl90,
     check_hotwords,
     check_model,
     check_python,
@@ -126,6 +127,14 @@ def healthy_env(tmp_path: Path, short_dir: Path | None = None) -> DoctorConfig:
         "KSFO,SFO Int'l,SFO,airport,San Francisco,37.6,-122.4\n",
         encoding="utf-8",
     )
+    (config_dir / "airport_runways.csv").write_text(
+        "ident,runways\nKPHF,02|20\nKSFO,28L|28R\n",
+        encoding="utf-8",
+    )
+    (config_dir / "airport_frequencies.csv").write_text(
+        "ident,frequencies\nKPHF,118.7\nKSFO,120.5\n",
+        encoding="utf-8",
+    )
     settings_path = root / "settings.json"
     store = SettingsStore(settings_path)
     store.save(Settings(location_ident="KPHF", radius_nm=50.0))
@@ -146,6 +155,7 @@ def healthy_env(tmp_path: Path, short_dir: Path | None = None) -> DoctorConfig:
         settings_path=settings_path,
         socket_path=sock_dir / "daemon.sock",
         config_dir=config_dir,
+        gdl90_probe_sec=0.05,
         version_path=manifest,
     )
 
@@ -169,8 +179,9 @@ def test_real_dev_environment_passes():
         assert by["alsa"].status == "skip"
     # dev-checkout states are warns, never fails
     assert by["settings"].status in ("ok", "warn")
+    assert by["gdl90"].status in ("ok", "warn", "skip")
     assert by["version"].status in ("ok", "warn")
-    assert len(report.results) == 9
+    assert len(report.results) == 10
 
 
 # ---------------------------------------------------------------------------
@@ -328,8 +339,74 @@ def test_airports_ok(tmp_path):
         "KPHF,County Airport,County,airport,Hamilton,40.1,-84.0\n",
         encoding="utf-8",
     )
+    (tmp_path / "airport_runways.csv").write_text("ident,runways\nKPHF,02|20\n", encoding="utf-8")
+    (tmp_path / "airport_frequencies.csv").write_text(
+        "ident,frequencies\nKPHF,118.7\n", encoding="utf-8"
+    )
     r = check_airports(DoctorConfig(config_dir=tmp_path))
-    assert r.status == "ok" and "1 records" in r.detail
+    assert r.status == "ok" and "airport_coords.csv (1)" in r.detail
+    assert "airport_runways.csv (1)" in r.detail and "airport_frequencies.csv (1)" in r.detail
+
+
+def test_airports_missing_or_empty_runways_and_frequencies_fail(tmp_path):
+    (tmp_path / "airport_coords.csv").write_text(
+        "ident,name,spoken_name,type,municipality,lat,lon\n"
+        "KPHF,County Airport,County,airport,Hamilton,40.1,-84.0\n",
+        encoding="utf-8",
+    )
+    r_miss_rw = check_airports(DoctorConfig(config_dir=tmp_path))
+    assert r_miss_rw.status == "fail" and "airport_runways.csv" in r_miss_rw.detail
+
+    (tmp_path / "airport_runways.csv").write_text("ident,runways\n", encoding="utf-8")
+    r_empty_rw = check_airports(DoctorConfig(config_dir=tmp_path))
+    assert r_empty_rw.status == "fail" and "0 records" in r_empty_rw.detail
+
+    (tmp_path / "airport_runways.csv").write_text("ident,runways\nKPHF,02|20\n", encoding="utf-8")
+    r_miss_freq = check_airports(DoctorConfig(config_dir=tmp_path))
+    assert r_miss_freq.status == "fail" and "airport_frequencies.csv" in r_miss_freq.detail
+
+    (tmp_path / "airport_frequencies.csv").write_text("ident,frequencies\n", encoding="utf-8")
+    r_empty_freq = check_airports(DoctorConfig(config_dir=tmp_path))
+    assert r_empty_freq.status == "fail" and "0 records" in r_empty_freq.detail
+
+
+def test_gdl90_probe_modes():
+    import threading
+    from atcaption_daemon.gdl90 import encode_frame, encode_heartbeat
+
+    r_quick = check_gdl90(DoctorConfig(gdl90_addr="127.0.0.1:4000", quick=True))
+    assert r_quick.status == "ok" and "skipped" in r_quick.detail
+
+    r_off = check_gdl90(DoctorConfig(gdl90_addr="off"))
+    assert r_off.status == "skip"
+
+    # Offline ephemeral high port → warn-only (never fail)
+    probe_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    probe_sock.bind(("127.0.0.1", 0))
+    free_port = probe_sock.getsockname()[1]
+    probe_sock.close()
+
+    r_offline = check_gdl90(DoctorConfig(gdl90_addr=f"127.0.0.1:{free_port}", gdl90_probe_sec=0.05))
+    assert r_offline.status == "warn" and "manual airport fallback" in r_offline.detail
+
+    # Live packet arrives on the probed UDP port → ok
+    pkt = encode_frame(encode_heartbeat(gps_valid=True))
+
+    def _sender():
+        import time
+
+        time.sleep(0.05)
+        tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            tx.sendto(pkt, ("127.0.0.1", free_port))
+        finally:
+            tx.close()
+
+    t = threading.Thread(target=_sender, daemon=True)
+    t.start()
+    r_live = check_gdl90(DoctorConfig(gdl90_addr=f"127.0.0.1:{free_port}", gdl90_probe_sec=0.5))
+    t.join(timeout=1.0)
+    assert r_live.status == "ok" and "live GDL 90 feed" in r_live.detail
 
 
 # ---------------------------------------------------------------------------
@@ -698,4 +775,4 @@ def test_doctor_main_json_output(tmp_path, short_tmp, capsys):
         assert rc == 0
     doc = json.loads(capsys.readouterr().out)
     assert doc["exit_code"] == rc
-    assert len(doc["checks"]) == 9
+    assert len(doc["checks"]) == 10

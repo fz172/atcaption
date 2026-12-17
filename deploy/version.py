@@ -61,14 +61,18 @@ def git_info() -> dict[str, str | bool]:
     }
 
 
-def model_version() -> str:
-    """Derive the model version tag (e.g. 'v7') from train_summary.json."""
+def model_version(summary_path: Path = TRAIN_SUMMARY) -> str:
+    """Derive the model version tag (e.g. 'v8_all', 'v7') from train_summary.json."""
     import re
 
     try:
-        summary = json.loads(TRAIN_SUMMARY.read_text())
+        summary = json.loads(summary_path.read_text())
         out_dir = summary.get("config", {}).get("out_dir", "")
-        m = re.search(r"atc_(v\d+)", out_dir) or re.search(r"(v\d+)", out_dir)
+        m = (
+            re.search(r"atc_(v\d+(?:_[a-z0-9]+)*?)_(?:cohere|whisper|parakeet|qwen)", out_dir, re.IGNORECASE)
+            or re.search(r"atc_(v\d+(?:_[a-z0-9]+)*)", out_dir, re.IGNORECASE)
+            or re.search(r"(v\d+)", out_dir)
+        )
         if m:
             return m.group(1)
     except (OSError, json.JSONDecodeError):

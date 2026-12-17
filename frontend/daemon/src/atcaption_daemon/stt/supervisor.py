@@ -83,6 +83,7 @@ class ServerSpec:
     language: str = "en"
     transcript_mode: str = "clean"
     warmup: bool = True  # False → pass --no-warmup (faster start, slower first request)
+    threads: int | None = None  # compute threads (--threads N; Pi 5 runs 2-3 alongside gen_gdl90)
     extra_args: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -91,6 +92,8 @@ class ServerSpec:
             raise ValueError(f"crispasr binary not executable: {self.binary}")
         if not self.model.is_file():
             raise ValueError(f"model file not found: {self.model}")
+        if self.threads is not None and (isinstance(self.threads, bool) or self.threads <= 0):
+            raise ValueError(f"threads must be a positive int, got {self.threads!r}")
 
 
 def _free_port(host: str) -> int:
@@ -325,6 +328,8 @@ class CrispAsrServerSupervisor:
         ]
         if spec.transcript_mode:
             cmd.extend(["--transcript-mode", spec.transcript_mode])
+        if spec.threads is not None:
+            cmd.extend(["--threads", str(spec.threads)])
         if not spec.warmup:
             cmd.append("--no-warmup")
         cmd.extend(spec.extra_args)

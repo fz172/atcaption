@@ -113,6 +113,7 @@ def build_stt_stack(
     *,
     model: Path | None = None,
     crispasr_bin: Path | None = None,
+    threads: int | None = None,
     logger: logging.Logger | None = None,
 ) -> SttStack:
     """Resolve binary+model, start the supervised server, return the live stack.
@@ -130,7 +131,7 @@ def build_stt_stack(
     if not model_path.is_file():
         raise FileNotFoundError(f"model not found: {model_path}")
 
-    sup = CrispAsrServerSupervisor(ServerSpec(binary=binary, model=model_path))
+    sup = CrispAsrServerSupervisor(ServerSpec(binary=binary, model=model_path, threads=threads))
     log.info("starting crispasr server (%s)…", model_path.name)
     sup.start()
 

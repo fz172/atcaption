@@ -35,6 +35,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 from atcaption_daemon.hotwords import overlay as overlay_mod
 
@@ -61,6 +62,7 @@ AIRPORT_RUNWAYS_FILE = overlay_mod.CONFIG_DIR / "airport_runways.csv"
 AIRPORT_FREQUENCIES_FILE = overlay_mod.CONFIG_DIR / "airport_frequencies.csv"
 
 _LOG = logging.getLogger("atcaption_daemon.hotwords.stack")
+_UNSET: Any = object()
 
 _BOOST_SUFFIX_RE = re.compile(r"\^\d+(?:\.\d+)?$")
 # Ownship callsign: alnum + dash + space, 1–16 chars (covers tail numbers and
@@ -179,19 +181,34 @@ class HotwordStackManager:
     def __init__(
         self,
         *,
-        atc_file: Path = ATC_HOTWORDS_FILE,
-        airlines_file: Path = AIRLINES_HOTWORDS_FILE,
-        index_file: Path = AIRPORT_INDEX_FILE,
-        runways_file: Path | None = AIRPORT_RUNWAYS_FILE,
-        frequencies_file: Path | None = AIRPORT_FREQUENCIES_FILE,
+        config_dir: Path | None = None,
+        atc_file: Path | Any = _UNSET,
+        airlines_file: Path | Any = _UNSET,
+        index_file: Path | Any = _UNSET,
+        runways_file: Path | None | Any = _UNSET,
+        frequencies_file: Path | None | Any = _UNSET,
         boost: float = DEFAULT_BOOST,
         top_k: int = overlay_mod.DEFAULT_TOP_K,
         src_dir: str | None = None,
         airports_mod: ModuleType | None = None,
         load_index: bool = True,
     ) -> None:
-        self._atc = _parse_hotword_file(atc_file)
-        self._airlines = _parse_hotword_file(airlines_file)
+        base = Path(config_dir) if config_dir is not None else overlay_mod.CONFIG_DIR
+        atc_path = base / "atc_hotwords.txt" if atc_file is _UNSET else Path(atc_file)
+        airlines_path = (
+            base / "aircraft_airlines_hotwords.txt"
+            if airlines_file is _UNSET
+            else Path(airlines_file)
+        )
+        index_path = base / "airport_coords.csv" if index_file is _UNSET else Path(index_file)
+        resolved_runways: Path | None = (
+            base / "airport_runways.csv" if runways_file is _UNSET else runways_file
+        )
+        resolved_frequencies: Path | None = (
+            base / "airport_frequencies.csv" if frequencies_file is _UNSET else frequencies_file
+        )
+        self._atc = _parse_hotword_file(atc_path)
+        self._airlines = _parse_hotword_file(airlines_path)
         self._mod = airports_mod if airports_mod is not None else overlay_mod.find_airports_module(src_dir)
         self._records: list = []
         self._overlay_records: list = []
@@ -199,11 +216,11 @@ class HotwordStackManager:
         self._runways_by_ident: dict[str, tuple[str, ...]] = {}
         self._frequencies_by_ident: dict[str, tuple[str, ...]] = {}
         if load_index:
-            if not index_file.is_file():
+            if not index_path.is_file():
                 raise FileNotFoundError(
-                    f"airport index not found: {index_file} (run frontend/tools/build_airport_index.py)"
+                    f"airport index not found: {index_path} (run frontend/tools/build_airport_index.py)"
                 )
-            self._records = self._mod.load_airport_index(index_file)
+            self._records = self._mod.load_airport_index(index_path)
             self._overlay_records = [
                 r for r in self._records if r.type in overlay_mod.DEFAULT_TYPES
             ]
@@ -214,11 +231,11 @@ class HotwordStackManager:
                 rec_rws = getattr(rec, "runways", ())
                 if key and rec_rws:
                     self._runways_by_ident[key] = tuple(rec_rws)
-            if runways_file is not None and hasattr(self._mod, "load_runways_index"):
-                for k, v in self._mod.load_runways_index(runways_file).items():
+            if resolved_runways is not None and hasattr(self._mod, "load_runways_index"):
+                for k, v in self._mod.load_runways_index(resolved_runways).items():
                     self._runways_by_ident.setdefault(k, v)
-            if frequencies_file is not None and hasattr(self._mod, "load_frequencies_index"):
-                for k, v in self._mod.load_frequencies_index(frequencies_file).items():
+            if resolved_frequencies is not None and hasattr(self._mod, "load_frequencies_index"):
+                for k, v in self._mod.load_frequencies_index(resolved_frequencies).items():
                     self._frequencies_by_ident.setdefault(k, v)
         self._boost = float(boost)
         self._top_k = int(top_k)

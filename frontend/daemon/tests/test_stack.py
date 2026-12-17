@@ -272,3 +272,26 @@ def test_stack_carries_active_frequencies_context(tmp_path):
     s = mgr.update(location=Location(lat=37.0, lon=-122.0, ident="KAAA"), radius_nm=30)
     assert s.active_frequencies == ("118.6", "125.0")
     assert s.active_runways == ()
+
+
+def test_stack_loads_from_explicit_config_dir_outside_repo(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    cfg = tmp_path / "custom_config"
+    cfg.mkdir()
+    (cfg / "atc_hotwords.txt").write_text("roger wilco\n")
+    (cfg / "aircraft_airlines_hotwords.txt").write_text("Cessna 182\n")
+    (cfg / "airport_coords.csv").write_text(INDEX_CSV)
+    (cfg / "airport_runways.csv").write_text("ident,runways\nKAAA,07|25\n")
+    (cfg / "airport_frequencies.csv").write_text("ident,frequencies\nKAAA,119.5\n")
+
+    repo_src = str(Path(__file__).resolve().parents[3] / "src")
+    monkeypatch.chdir(tmp_path)  # outside repo root
+
+    mgr = HotwordStackManager(config_dir=cfg, src_dir=repo_src)
+    s = mgr.update(location=Location(lat=37.0, lon=-122.0, ident="KAAA"), radius_nm=30)
+    assert s.active_airport == "Test Alpha"
+    assert s.active_runways == ("07", "25")
+    assert s.active_frequencies == ("119.5",)
+    assert "roger wilco" in s.hotwords
+    assert "Cessna 182" in s.hotwords
