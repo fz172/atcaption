@@ -57,3 +57,5 @@ build/
 # --- Editors / IDEs ---
 .idea/
 .vscode/
+# Pi packaging cache (crispasr tarballs keyed by release tag)
+deploy/.cache/

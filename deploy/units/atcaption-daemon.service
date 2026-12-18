@@ -1,0 +1,47 @@
+# ATCaption cockpit daemon — REQUIREMENTS §5–§9, task P5.6.
+#
+# Capture (ALSA via arecord) → energy gate → 4-layer hotword stack → CrispASR
+# server (supervised child) → post-process plugins → §7.1 IPC + §9 diagnostic
+# logs. Installed by deploy/install.sh.
+#
+# CPU plan (§12.4): daemon + crispasr on cores 0–2 (Nice=-5); the optional
+# internal Stratux (gen_gdl90/dump1090/libdump978, `install.sh --with-stratux`)
+# is isolated onto core 3 (Nice=10) by stratux-core3.conf.
+#
+# Socket sharing with atcaption-ui.service: RuntimeDirectory=atcaption creates
+# /run/atcaption owned by the service user; the daemon binds
+# /run/atcaption/daemon.sock explicitly, and the UI resolves the same path from
+# XDG_RUNTIME_DIR=/run ($XDG_RUNTIME_DIR/atcaption/daemon.sock — §7.1 client).
+
+[Unit]
+Description=ATCaption cockpit daemon (audio capture, gating, CrispASR server, IPC)
+Documentation=file:///opt/atcaption/daemon/README.md
+After=network.target sound.target
+Wants=sound.target
+ConditionPathExists=/opt/atcaption/model/model-q8_0.gguf
+
+[Service]
+Type=simple
+User=atcaption
+SupplementaryGroups=audio dialout
+RuntimeDirectory=atcaption
+RuntimeDirectoryMode=0755
+StateDirectory=atcaption
+StateDirectoryMode=0750
+Environment=XDG_RUNTIME_DIR=/run
+ExecStart=/opt/atcaption/daemon/venv/bin/atcaption-daemon \
+    --source alsa \
+    --socket /run/atcaption/daemon.sock \
+    --model /opt/atcaption/model/model-q8_0.gguf \
+    --crispasr-bin /opt/atcaption/bin/crispasr \
+    --config /var/lib/atcaption/settings.json \
+    --config-dir /opt/atcaption/config \
+    --atcaption-src /opt/atcaption/shared \
+    --crispasr-threads 3
+Restart=on-failure
+RestartSec=2
+CPUAffinity=0-2
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target

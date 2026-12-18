@@ -1,0 +1,27 @@
+# ATCaption cockpit UI — flutter-pi kiosk (REQUIREMENTS §3, task P5.6).
+#
+# Renders the AOT bundle (app.so) directly via DRM/KMS — no X11/Wayland, no
+# desktop session; touch input via evdev (input group), display via DRM
+# (video/render groups). The kiosk service replaces console autologin
+# (§12.2, decision Q16): this unit owns the display from boot, so no login
+# prompt ever appears on the cockpit screen.
+#
+# Socket: XDG_RUNTIME_DIR=/run → the Dart client resolves
+# /run/atcaption/daemon.sock (RuntimeDirectory shared with the daemon unit).
+
+[Unit]
+Description=ATCaption cockpit UI (flutter-pi kiosk)
+After=atcaption-daemon.service
+Wants=atcaption-daemon.service
+
+[Service]
+Type=simple
+User=atcaption
+SupplementaryGroups=video render input
+Environment=XDG_RUNTIME_DIR=/run
+ExecStart=/opt/atcaption/ui/flutter-pi --release /opt/atcaption/ui
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
