@@ -88,7 +88,11 @@ def build_manifest(args: argparse.Namespace) -> dict[str, object]:
     }
 
     model = Path(args.model) if args.model else DEFAULT_MODEL
-    model_info: dict[str, object] = {"path": str(model.relative_to(REPO_ROOT)) if model.is_file() else str(model)}
+    try:
+        model_rel = str(model.relative_to(REPO_ROOT)) if model.is_file() else str(model)
+    except ValueError:  # outside the repo (e.g. a staging bundle built elsewhere)
+        model_rel = str(model)
+    model_info: dict[str, object] = {"path": model_rel}
     if model.is_file():
         model_info["name"] = model.name
         model_info["bytes"] = model.stat().st_size
