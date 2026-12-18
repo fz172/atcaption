@@ -108,14 +108,29 @@ def load_adsb_trace(
         cs = _pick_callsign(ac)
         if not cs:
             continue
-        pts = sorted((pt for pt in (ac.get("points") or ()) if len(pt) >= 3), key=lambda p: float(p[0]))
+        pts: list[tuple[float, float, float, int | None]] = []
+        for pt in ac.get("points") or ():
+            if len(pt) < 3:
+                continue
+            try:
+                t, lat, lon = float(pt[0]), float(pt[1]), float(pt[2])
+            except (TypeError, ValueError):
+                continue  # fail-open: unpositionable points are skipped (§8)
+            alt: int | None = None
+            if len(pt) > 3 and pt[3] is not None:
+                try:
+                    alt = int(round(float(pt[3])))
+                except (TypeError, ValueError):
+                    pass  # fail-open: e.g. 'ground' — position still valid
+            pts.append((t, lat, lon, alt))
         if not pts:
             continue
-        epochs = tuple(float(p[0]) for p in pts)
+        pts.sort(key=lambda p: p[0])
+        epochs = tuple(p[0] for p in pts)
         max_epoch = max(max_epoch, epochs[-1])
-        lats = tuple(float(p[1]) for p in pts)
-        lons = tuple(float(p[2]) for p in pts)
-        alts = tuple((int(round(float(p[3]))) if len(p) > 3 and p[3] is not None else None) for p in pts)
+        lats = tuple(p[1] for p in pts)
+        lons = tuple(p[2] for p in pts)
+        alts = tuple(p[3] for p in pts)
         track = AircraftTrack(
             icao=_clean_icao(ac.get("icao"), idx),
             callsign=cs,

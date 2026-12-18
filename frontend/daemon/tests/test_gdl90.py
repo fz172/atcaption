@@ -310,3 +310,49 @@ def test_replay_gdl90_streams_valid_packets_at_pacing(tmp_path):
         assert wait_until(lambda: src.available and set(src.active_callsigns()) == {"N61696", "N25AC"}, timeout=3.0)
     finally:
         src.close()
+
+
+def test_replay_gdl90_trace_tolerates_junk_fields(tmp_path):
+    """P4.1 finding (2026-12-17): real KPAO traces carry non-numeric altitude
+    strings ('ground') and occasionally unparseable points — ``load_adsb_trace``
+    must fail open (skip bad points, None-ify bad alts), never crash the
+    replayer (§8 sensor resilience: a broken sensor stream must not stop the
+    session)."""
+    if str(TOOLS_DIR) not in sys.path:
+        sys.path.insert(0, str(TOOLS_DIR))
+    import replay_gdl90  # noqa: PLC0415
+
+    t0 = replay_gdl90.parse_utc_epoch("2026-12-07T17:00:00Z")
+    trace = {
+        "center": {"lat": 37.46, "lon": -122.11},
+        "utc_start": "2026-12-07T17:00:00Z",
+        "aircraft": [
+            {
+                "icao": "A00001",
+                "reg": "N1",
+                "flights": ["N1"],
+                "points": [
+                    [t0, 37.5, -122.1, "ground", 1.0],  # junk altitude → None
+                    ["junk", 37.51, -122.11, 1000],  # unpositionable → skipped
+                    [t0 + 1, 37.52, -122.12, 2500],  # fine
+                ],
+            },
+        ],
+    }
+    json_path = tmp_path / "trace.json"
+    json_path.write_text(json.dumps(trace), encoding="utf-8")
+
+    src = Gdl90Source(host="127.0.0.1", port=0)
+    src.start()
+    try:
+        assert src.bound_port is not None
+        pkts = replay_gdl90.stream_adsb_trace(
+            adsb_path=json_path,
+            addr=("127.0.0.1", src.bound_port),
+            pacing=20.0,
+            duration_sec=2.0,
+        )
+        assert pkts >= 1
+        assert wait_until(lambda: src.available and "N1" in src.active_callsigns(), timeout=3.0)
+    finally:
+        src.close()
