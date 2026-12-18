@@ -117,4 +117,4 @@ proven by synthetic broken environments), the full-stack dev launcher
 extensible `atcaption.postprocess` + runway plugin wiring (`config/airport_runways.csv`),
 `v9` regression baselines, and `queue_depth`/`queue_capacity`/`queue_dropped` IPC telemetry.
 **470 tests green.**
-Next: P4 is 13/14 done (`P4.9` release-train switchback blocked on official CrispASR `v0.8.61+` binaries), then P5 (Pi packaging).
+Next: P4 is 13/14 done (`P4.9` release-train switchback blocked on official CrispASR `v0.8.61+` binaries); P5 Pi-packaging tooling is built + dev-verified (`deploy/` — operator manual: `deploy/README.md`), pending the first Pi hardware run.
