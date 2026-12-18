@@ -56,6 +56,27 @@ from atcaption.transcribers.degeneration import audio_duration_sec, guard_transc
 _TIMING_RE = re.compile(r"transcribed\s+[\d.]+s audio in\s+([\d.]+)s")
 
 
+def _hotword_phrases(path: Path) -> list[str]:
+    """Read a hotword vocabulary file into clean bias phrases.
+
+    The CrispASR runtime treats **every non-empty line** of ``--hotwords-file``
+    as a bias phrase — including ``#`` comment lines, whose token fragments
+    enter the trie and measurably flip borderline clips (verified 2026-12-17:
+    the raw config headers changed one KPAO decode vs. the comment-stripped
+    set). Comments and blank lines are therefore stripped here so every
+    client — product CLI, eval, draft pipeline, Pi daemon — sends the
+    identical clean phrase set. Phrase order and duplicates are preserved
+    (a phrase duplicated across files intentionally double-boosts).
+    """
+    phrases: list[str] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        phrases.append(s)
+    return phrases
+
+
 class CrispAsrTranscriber(Transcriber):
     """Offline CrispASR transcriber driving the ``crispasr`` CLI against a GGUF model."""
 
@@ -138,18 +159,24 @@ class CrispAsrTranscriber(Transcriber):
             if self.threads:
                 cmd.extend(["-t", str(self.threads)])
             if self.hotwords:
-                hw = self.hotwords if isinstance(self.hotwords, str) else ",".join(self.hotwords)
-                cmd.extend(["--hotwords", hw])
-            if self._hotwords_files:
-                if len(self._hotwords_files) == 1:
-                    cmd.extend(["--hotwords-file", str(self._hotwords_files[0])])
+                if isinstance(self.hotwords, str):
+                    hw = self.hotwords
                 else:
-                    # Multiple vocabularies (e.g. generic ATC base + location-derived
-                    # airport overlay): concatenate into one file for the runtime.
-                    combined = Path(tmpdir) / "hotwords_combined.txt"
-                    parts = [p.read_text(encoding="utf-8") for p in self._hotwords_files]
-                    combined.write_text("\n".join(parts), encoding="utf-8")
-                    cmd.extend(["--hotwords-file", str(combined)])
+                    hw = ",".join(h.strip() for h in self.hotwords if h and h.strip())
+                if hw:
+                    cmd.extend(["--hotwords", hw])
+            if self._hotwords_files:
+                # Normalize every vocabulary into one comment-free combined file:
+                # the runtime biases on every non-empty line it receives, so '#'
+                # comment headers must never reach it (see _hotword_phrases).
+                # Multiple vocabularies (e.g. generic ATC base + location-derived
+                # airport overlay) are concatenated in file order.
+                phrases: list[str] = []
+                for p in self._hotwords_files:
+                    phrases.extend(_hotword_phrases(p))
+                combined = Path(tmpdir) / "hotwords_combined.txt"
+                combined.write_text("\n".join(phrases) + ("\n" if phrases else ""), encoding="utf-8")
+                cmd.extend(["--hotwords-file", str(combined)])
             if self.hotwords_boost is not None:
                 cmd.extend(["--hotwords-boost", str(self.hotwords_boost)])
 
