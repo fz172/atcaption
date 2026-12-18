@@ -72,7 +72,7 @@ void main() {
       Diagnostics(level: 'error', msg: 'alsa open failed'),
       StateSnapshot(
         rx: 'paused',
-        version: 'deadbeef+model-v7',
+        version: 'deadbeef+model-v9',
         settings: {'font_size_pt': 24},
         messages: [
           {'id': 'a1', 'text': 'hello.'}

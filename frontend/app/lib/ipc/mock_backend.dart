@@ -159,7 +159,7 @@ class MockBackend implements AtcaptionBackend {
   StateSnapshot _buildState() {
     return StateSnapshot(
       rx: _paused ? 'paused' : 'listening',
-      version: 'mock+model-v7',
+      version: 'mock+model-v9',
       settings: {
         'location': _location,
         'location_name': _locationName,

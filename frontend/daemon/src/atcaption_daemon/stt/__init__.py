@@ -1,6 +1,6 @@
 """Speech-to-text runtime: crispasr server supervision + server-mode backend.
 
-The model (Cohere Transcribe 2 Nano v7 LoRA, GGUF q8_0) is loaded **once** by
+The model (Cohere Transcribe 2 Nano v9 LoRA, GGUF q8_0) is loaded **once** by
 the supervised ``crispasr --server`` child and stays resident for the daemon's
 lifetime (REQUIREMENTS §6.1, §14 Q11). The daemon never unloads/reloads it;
 per-utterance hotwords ride on each ``POST /inference`` request instead.

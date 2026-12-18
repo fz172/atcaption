@@ -87,7 +87,7 @@ def _all_frames():
         Diagnostics(level="error", msg="alsa open failed"),
         State(
             rx="paused",
-            version="deadbeef+model-v7",
+            version="deadbeef+model-v9",
             settings={"font_size_pt": 24},
             messages=[{"id": "a1", "text": "hello."}],
         ),

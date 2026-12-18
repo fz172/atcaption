@@ -356,6 +356,58 @@ def test_run_regress_fake_wer_over_bound(tmp_path: Path):
     assert "FAIL" in format_regress_report(report)
 
 
+def test_run_regress_fake_per_asset_max_wer_bound(tmp_path: Path):
+    """An asset's own ``max_wer`` overrides the global bound (documented
+    per-asset exception): a decode that trips the global 0.07 gate passes
+    when the asset carries a looser, explicitly-noted bound."""
+    manifest, _ = make_regress_env(
+        tmp_path,
+        [
+            {
+                "file": "a.wav",
+                "transcription": "alpha bravo charlie delta",
+                "expected_text": "alpha bravo charlie",  # 1/4 words off-truth → WER 0.25
+                "max_wer": 0.5,
+            },
+        ],
+    )
+    report = run_regress(_fake_cfg(tmp_path, manifest), stack=scripted_stack(["alpha bravo charlie"]))
+    r = report.results[0]
+    assert r.status == "match" and r.wer == 0.25
+    assert r.max_wer == 0.5 and not r.wer_over
+    assert report.passed
+    assert "≤ 0.50" in format_regress_report(report)
+
+
+def test_run_regress_global_bound_applies_without_asset_field(tmp_path: Path):
+    """Same decode, no per-asset field → the global 0.07 gate still trips."""
+    manifest, _ = make_regress_env(
+        tmp_path,
+        [
+            {
+                "file": "a.wav",
+                "transcription": "alpha bravo charlie delta",
+                "expected_text": "alpha bravo charlie",  # WER 0.25 > global 0.07
+            },
+        ],
+    )
+    report = run_regress(_fake_cfg(tmp_path, manifest), stack=scripted_stack(["alpha bravo charlie"]))
+    assert report.results[0].wer == 0.25
+    assert report.results[0].max_wer == regress._DEFAULT_MAX_WER
+    assert report.results[0].wer_over and not report.passed
+
+
+def test_asset_max_wer_validation():
+    assert regress._asset_max_wer({}, 0.07) == 0.07
+    assert regress._asset_max_wer({"max_wer": None}, 0.07) == 0.07
+    assert regress._asset_max_wer({"max_wer": 0.5}, 0.07) == 0.5
+    assert regress._asset_max_wer({"max_wer": "0.25"}, 0.07) == 0.25  # numeric string ok
+    with pytest.raises(RegressError, match="must be a number"):
+        regress._asset_max_wer({"file": "x.wav", "max_wer": "loose"}, 0.07)
+    with pytest.raises(RegressError, match=r"\[0, 1\]"):
+        regress._asset_max_wer({"file": "x.wav", "max_wer": 1.5}, 0.07)
+
+
 def test_run_regress_update_rewrite(tmp_path: Path):
     manifest, _ = make_regress_env(
         tmp_path,
@@ -390,6 +442,27 @@ def test_run_regress_update_refused_on_wer_over(tmp_path: Path):
     )
     assert not report.updated
     assert json.loads(manifest.read_text(encoding="utf-8"))["assets"][0]["expected_text"] == "alpha bravo"
+
+
+def test_run_regress_update_honors_per_asset_max_wer(tmp_path: Path):
+    """--update refuses decodes over the bound — but a per-asset bound that
+    covers the decode lets the re-baseline through (the v9-promotion pattern:
+    global gate stays strict, one documented asset carries the exception)."""
+    manifest, _ = make_regress_env(
+        tmp_path,
+        [
+            {"file": "a.wav", "transcription": "alpha bravo", "expected_text": "alpha bravo"},
+        ],
+    )
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data["assets"][0]["max_wer"] = 0.6  # documented exception covers the 0.5 decode
+    manifest.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    report = run_regress(
+        RegressConfig(manifest_path=manifest, config_path=tmp_path / "s.json", update=True, max_wer=0.0),
+        stack=scripted_stack(["alpha charlie"]),
+    )
+    assert report.updated
+    assert json.loads(manifest.read_text(encoding="utf-8"))["assets"][0]["expected_text"] == "Alpha Charlie"
 
 
 def test_run_regress_update_refused_on_errors(tmp_path: Path):

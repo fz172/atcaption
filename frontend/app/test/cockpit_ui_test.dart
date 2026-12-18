@@ -12,7 +12,7 @@ class FakeBackend implements AtcaptionBackend {
   FakeBackend({
     this.initialMessages = const [],
     this.initialSettings,
-    this.initialVersion = 'abc1234+model-v7',
+    this.initialVersion = 'abc1234+model-v9',
     this.initialRx = 'listening',
     this.rejectIdents = const {'KXYZ', 'BAD'},
   });
@@ -492,7 +492,7 @@ void main() {
       // 4. Diagnostics tab shows version, location source, audio device, and events.
       await tester.tap(find.byKey(const Key('tab_diagnostics')));
       await tester.pumpAndSettle();
-      expect(find.text('abc1234+model-v7'), findsOneWidget);
+      expect(find.text('abc1234+model-v9'), findsOneWidget);
       expect(find.text('MANUAL'), findsOneWidget);
       expect(find.text('plughw:2,0'), findsOneWidget);
       expect(find.textContaining('overlay rebuilt for KE16'), findsOneWidget);
@@ -525,7 +525,7 @@ void main() {
       backend.emitEvent(
         StateSnapshot(
           rx: 'listening',
-          version: 'abc1234+model-v7',
+          version: 'abc1234+model-v9',
           settings: backend.settingsState,
           messages: [
             {

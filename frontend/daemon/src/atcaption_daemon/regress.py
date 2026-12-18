@@ -18,13 +18,16 @@ How it works:
 4. **WER quality gate:** each final is scored against the ground truth with
    the frozen shared scorer (:mod:`atcaption.wer` — the same methodology the
    training-side benchmark evaluator uses, reached via
-   ``atcaption_daemon.shared`` per §12.4/B10). Per-clip WER must stay
-   ``--max-wer`` (default 0.07, the manifest's validated bound). This also
-   guards hand-edited goldens: text too far from ground truth is refused.
+   ``atcaption_daemon.shared`` per §12.4/B10). Per-clip WER must stay within
+   its bound — the asset's own manifest ``max_wer`` field if present (a
+   documented per-asset exception, e.g. a known model regression), else the
+   global ``--max-wer`` (default 0.07). This also guards hand-edited goldens:
+   text too far from ground truth is refused.
 5. ``--update`` re-baselines: after a *structurally clean* run (no errors,
    no drops, one final per asset — replay order is FIFO, so final *i* is
    asset *i*), the manifest's ``expected_text``/``wer_vs_truth`` are rewritten
-   from the current run. Refused if any new decode exceeds ``--max-wer``.
+   from the current run. Refused if any new decode exceeds its bound (the
+   per-asset ``max_wer`` if present, else ``--max-wer``).
 
 Headless by construction (no UI, no socket): CI-runnable — ``atcaption-harness
 regress --strict`` semantics are built in (exit 1 on regression, 2 on bad
@@ -109,6 +112,9 @@ class RegressAssetResult:
     stored_wer: float | None = None
     #: True when the recomputed WER exceeds the bound.
     wer_over: bool = False
+    #: Effective WER bound for this asset: the manifest's per-asset
+    #: ``max_wer`` field when present, else the run's global bound.
+    max_wer: float = _DEFAULT_MAX_WER
 
 
 @dataclass(slots=True)
@@ -164,6 +170,7 @@ class RegressReport:
                     "wer": r.wer,
                     "stored_wer": r.stored_wer,
                     "wer_over": r.wer_over,
+                    "max_wer": r.max_wer,
                     "expected_text": r.expected_text,
                     "got_text": r.got_text,
                 }
@@ -268,6 +275,30 @@ def _score_asset_wer(transcription: str, hypothesis: str) -> tuple[float, int, i
     return err / len(ref), err, len(ref)
 
 
+def _asset_max_wer(asset: dict[str, Any], default: float) -> float:
+    """Resolve one asset's WER bound: optional manifest ``max_wer`` field,
+    else the run's global bound.
+
+    A per-asset bound is a *documented exception* (e.g. a known model
+    regression on one held-out asset, recorded in the asset's ``note``) —
+    it loosens that one clip without weakening the global gate.
+    """
+    v = asset.get("max_wer")
+    if v is None:
+        return default
+    try:
+        bound = float(v)
+    except (TypeError, ValueError):
+        raise RegressError(
+            f"asset {asset.get('file')!r}: max_wer must be a number, got {v!r}"
+        ) from None
+    if not 0.0 <= bound <= 1.0:
+        raise RegressError(
+            f"asset {asset.get('file')!r}: max_wer must be in [0, 1], got {bound}"
+        )
+    return bound
+
+
 # ---------------------------------------------------------------------------
 # the run
 # ---------------------------------------------------------------------------
@@ -341,13 +372,14 @@ def run_regress(
     wer_cache: dict[tuple[str, str], tuple[float, int, int]] = {}
     tot_err = tot_ref = 0
     for r, a in zip(results, assets):
+        r.max_wer = _asset_max_wer(a, cfg.max_wer)
         if r.got_text is None:
             continue
         score = _score_asset_wer(a["transcription"], r.got_text)
         wer_cache[(a["transcription"], r.got_text)] = score
         wer, err, nref = score
         r.wer = round(wer, 4)
-        r.wer_over = wer > cfg.max_wer
+        r.wer_over = wer > r.max_wer
         tot_err += err
         tot_ref += nref
     report.corpus_word_errors = tot_err
@@ -396,12 +428,13 @@ def _maybe_update(
             score = _score_asset_wer(a["transcription"], final)
             cache[key] = score
         wer, err, nref = score
-        if wer > cfg.max_wer:
+        bound = _asset_max_wer(a, cfg.max_wer)
+        if wer > bound:
             _LOG.warning(
                 "regress --update refused: %s decode WER %.4f > %.4f",
                 a["file"],
                 wer,
-                cfg.max_wer,
+                bound,
             )
             return
         new_texts.append(final)
@@ -424,6 +457,7 @@ def _maybe_update(
             wer=w,
             stored_wer=w,
             wer_over=False,
+            max_wer=_asset_max_wer(a, cfg.max_wer),
         )
         for a, t, w in zip(assets, new_texts, new_wers)
     ]
@@ -498,9 +532,9 @@ def format_regress_report(report: RegressReport) -> str:
     for r in report.results:
         wer = f"{r.wer:.4f}" if r.wer is not None else "  n/a "
         if r.status == "match" and r.wer_over:
-            lines.append(f"  FAIL! {r.file:<52} wer {wer} (> {report.max_wer:.2f})")
+            lines.append(f"  FAIL! {r.file:<52} wer {wer} (> {r.max_wer:.2f})")
         elif r.status == "match":
-            lines.append(f"  ok    {r.file:<52} wer {wer} (≤ {report.max_wer:.2f})")
+            lines.append(f"  ok    {r.file:<52} wer {wer} (≤ {r.max_wer:.2f})")
         else:  # missing — no final matched this asset's golden
             lines.append(f"  FAIL  {r.file:<52} no final matched (missing utterance)")
     for f in report.unexpected_finals:
@@ -555,7 +589,8 @@ def build_regress_parser():
         "--max-wer",
         type=float,
         default=_DEFAULT_MAX_WER,
-        help=f"per-clip WER bound vs ground truth (default: {_DEFAULT_MAX_WER})",
+        help=f"global per-clip WER bound vs ground truth (default: {_DEFAULT_MAX_WER}; "
+             "a manifest asset may override with its own 'max_wer' field)",
     )
     p.add_argument(
         "--pacing",

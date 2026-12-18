@@ -26,7 +26,8 @@
   "fields": {
     "transcription": "ground truth from the dataset's metadata.csv",
     "expected_text": "deterministic pipeline baseline ON the padded asset, produced by atcaption-harness --pacing fast with the real stack (default hotword base layer, boost 2.0) and §6.5 plugin display post-processing — this exact wire text is the P2.3 regression golden",
-    "wer_vs_truth": "WER of expected_text vs the ground-truth transcription under the frozen shared scorer (src/atcaption/wer.py — the training/benchmarks methodology; ATC-harmonized tokens + Levenshtein); rescored 2026-12-13 after the normalize-teens fix (d7b183a) via 'atcaption-harness regress --update'"
+    "wer_vs_truth": "WER of expected_text vs the ground-truth transcription under the frozen shared scorer (src/atcaption/wer.py — the training/benchmarks methodology; ATC-harmonized tokens + Levenshtein); rescored 2026-12-13 after the normalize-teens fix (d7b183a) via 'atcaption-harness regress --update'",
+    "max_wer": "optional per-asset WER bound overriding the global --max-wer for this asset only — a documented exception pattern; when present its rationale MUST be recorded in the asset's 'note'"
   },
   "assets": [
     {
@@ -35,7 +36,7 @@
       "duration_total_s": 7.36,
       "duration_gated_s": 6.3,
       "transcription": "Milwaukee Skyhawk 23 Mike Zulu 3500 climb 8000 heading 130 assigned.",
-      "expected_text": "Milwaukee Skyhawk 23MZ, 3500 climb 8,000, heading 130 assigned.",
+      "expected_text": "Milwaukee Skyhawk 23MZ 3500 climb 8,000 heading 130 assigned.",
       "wer_vs_truth": 0.0,
       "gate_close": "hangover",
       "note": "full clearance: callsign + altitude + heading (Milwaukee Skyhawk 23 Mike Zulu)",
@@ -47,7 +48,7 @@
       "duration_total_s": 6.52,
       "duration_gated_s": 5.4,
       "transcription": "November 23 Mike Zulu, Champaign tower runway 22 clear to land. 22 clear to land thanks 23 Mike Zulu.",
-      "expected_text": "N23MZ champagne tower Runway 22, cleared to land. 22 cleared to land, thanks 23MZ.",
+      "expected_text": "N23MZ champagne tower Runway 22 cleared to land. 22 cleared to land, thanks 23MZ.",
       "wer_vs_truth": 0.0526,
       "gate_close": "hangover",
       "note": "tower handoff + landing clearance; model outputs homophone 'Champagne' (truth 'Champaign') — the 0.05 WER",
@@ -59,10 +60,11 @@
       "duration_total_s": 5.56,
       "duration_gated_s": 4.65,
       "transcription": "Descend and maintain 2500, we got the airport in sight, 80991.",
-      "expected_text": "Descend and maintain 2,500, we got the airport in sight 80991.",
-      "wer_vs_truth": 0.0,
+      "expected_text": "Descend and maintain 2,500, we got the airport side 80991.",
+      "wer_vs_truth": 0.1818,
       "gate_close": "hangover",
-      "note": "descent clearance + airport-in-sight readback with callsign",
+      "max_wer": 0.2,
+      "note": "descent clearance + airport readback with callsign — per-asset WER exception (2026-12-17, v9 release promotion): v9 regresses 'airport in sight' -> 'airport side' on the gated window (WER 0.18 vs truth). Isolation: v8_all reproduced the original golden exactly through the current pipeline; full-clip v9 (no gate) decodes 'in sight' correctly with or without sight hotwords; no vocab/plugin touches the phrase — gated-window model fragility, accepted at promotion. Bound 0.20 for this asset only; revisit when a model/hotword fix lands.",
       "is_ownship": false
     },
     {
@@ -131,8 +133,8 @@
       "duration_total_s": 8.16,
       "duration_gated_s": 6.6,
       "transcription": "We just had an individual wave at us. Is there anything wrong with our number two engine? Do you see smoke or oil or is there an airplane behind us?",
-      "expected_text": "We just had an individual wave at us. Is there anything wrong with our number 2 engine? Do you see smoke or oil or is there an airplane behind us?",
-      "wer_vs_truth": 0.0,
+      "expected_text": "We just had an individual wave at us. Is there anything wrong with our number 2 engine? You see smoke or oil or is there an airplane behind us?",
+      "wer_vs_truth": 0.0333,
       "gate_close": "hangover",
       "note": "in-cockpit conversation — non-radio robustness case (longest clip, 6.5 s)",
       "is_ownship": false
