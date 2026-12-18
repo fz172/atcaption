@@ -19,12 +19,16 @@ Every stack carries a monotonic ``version`` and the overlay's
 ``overlay_id`` for diagnostics (§8/P2: the JSONL records which stack was
 active per utterance).
 
-Boost note: the server API takes one scalar ``hotwords_boost`` per request
-(§6.1), so per-phrase ``^N`` boosts (file-format feature) are not expressible
-in server mode — the manager strips any ``^N`` suffixes from static-file
-lines and applies one request-level ``boost`` to the whole stack. The callsign
-is B2-boosted in spirit by being the *last* layer and always present; true
-per-phrase boost weighting would need a server-side change (noted in §8).
+Boost note (amended 2026-12-17): per-phrase ``^N`` suffixes ARE honored in
+server mode. The CrispASR runtime parses ``word^weight`` per phrase
+(``core_context_bias::build_trie``): the suffix is stripped for matching and
+the weight becomes that phrase's endpoint/completion bonus, while the request
+scalar ``hotwords_boost`` remains the start/continuation bias applied to every
+phrase (verified against the runtime source + the vendored binary 2026-12-17:
+a ``^N``-suffixed phrase biases identically to its plain form, so suffixes are
+safe to pass through). The manager therefore passes static-file ``^N`` suffixes
+through untouched; the callsign stays a plain layer-4 phrase riding the
+request-level boost (B2).
 """
 
 from __future__ import annotations
@@ -49,8 +53,9 @@ __all__ = [
 #: B5 default hotword radius (§4 #3).
 DEFAULT_RADIUS_NM = 50.0
 
-#: Request-level logit boost for the whole stack (crispasr file-format
-#: default is 2.0; §6.1 server mode applies it to every hotword).
+#: Request-level logit boost (crispasr file-format default is 2.0). In server
+#: mode this scalar is the start/continuation bias applied to every phrase;
+#: per-phrase ``^N`` suffixes add their own endpoint bonus on top (§6.1).
 DEFAULT_BOOST = 2.0
 
 # Static-file defaults live in overlay.py (avoids a circular import);
@@ -65,7 +70,6 @@ AIRPORT_TAXIWAYS_FILE = overlay_mod.CONFIG_DIR / "airport_taxiways.csv"
 _LOG = logging.getLogger("atcaption_daemon.hotwords.stack")
 _UNSET: Any = object()
 
-_BOOST_SUFFIX_RE = re.compile(r"\^\d+(?:\.\d+)?$")
 # Ownship callsign: alnum + dash + space, 1–16 chars (covers tail numbers and
 # airline callsigns like "Speedbird 123"). Over-long input is REJECTED, never
 # silently truncated — a mangled callsign is worse than none (B2).
@@ -123,7 +127,11 @@ class HotwordStack:
 
 
 def _parse_hotword_file(path: Path) -> list[str]:
-    """One phrase per line; ``#`` comments and blanks skipped; ``^N`` stripped."""
+    """One phrase per line; ``#`` comments and blanks skipped.
+
+    Per-phrase ``^N`` boost suffixes are passed through untouched — the
+    runtime parses them as endpoint bonuses (see the module boost note).
+    """
     phrases: list[str] = []
     try:
         text = path.read_text(encoding="utf-8")
@@ -134,9 +142,7 @@ def _parse_hotword_file(path: Path) -> list[str]:
         s = line.strip()
         if not s or s.startswith("#"):
             continue
-        s = _BOOST_SUFFIX_RE.sub("", s).strip()
-        if s:
-            phrases.append(s)
+        phrases.append(s)
     return phrases
 
 

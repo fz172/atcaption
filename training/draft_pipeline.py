@@ -177,6 +177,12 @@ def resolve_latest_released_model(
 
 
 def _parse_hotword_file(path: Path) -> list[str]:
+    """One phrase per line; ``#`` comments and blanks skipped.
+
+    Per-phrase ``^N`` boost suffixes are passed through untouched: the CrispASR
+    runtime parses them in server mode as endpoint bonuses (the request-level
+    ``hotwords_boost`` stays the start/continuation default for every phrase).
+    """
     if not path.is_file():
         return []
     phrases: list[str] = []
@@ -184,16 +190,7 @@ def _parse_hotword_file(path: Path) -> list[str]:
         s = line.strip()
         if not s or s.startswith("#"):
             continue
-        # Strip optional file-mode ^N boost suffixes for /inference requests.
-        if "^" in s:
-            head, tail = s.rsplit("^", 1)
-            try:
-                float(tail)
-                s = head.strip()
-            except ValueError:
-                pass
-        if s:
-            phrases.append(s)
+        phrases.append(s)
     return phrases
 
 

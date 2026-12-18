@@ -12,10 +12,12 @@ only the **nm path** (B5: explicit 1 nm = 1.852 km conversion at the call
 site; the shared module's km interface stays untouched) and the overlay
 identity used for diagnostics.
 
-Note on boosts: the file-based hotword format supports per-phrase ``^N``
-boosts, but the *server* API (``POST /inference``) takes one scalar
-``hotwords_boost`` for the whole request — so overlay phrases here stay clean
-(unboosted) and the stack manager applies the request-level boost (§8 layer 3).
+Note on boosts: the runtime honors per-phrase ``^N`` suffixes in server mode
+(endpoint bonus; the request scalar ``hotwords_boost`` stays the start/
+continuation default — see the stack module note). Overlay phrases here stay
+plain (uniformly weighted, matching ``find_airports.py`` output) and ride the
+request-level boost (§8 layer 3); only hand-tuned static-file entries carry
+explicit ``^N``.
 """
 
 from __future__ import annotations

@@ -70,7 +70,7 @@ def test_training_hotword_resolver_and_adsb_lookup(tmp_path):
     assert res.active_runways == ("13", "31")
     assert res.active_frequencies == ("118.6", "125.0")
     assert res.active_taxiways == ("Y", "Y1", "Y2", "Z")
-    assert "runway" in res.hotwords
+    assert "runway^2.0" in res.hotwords  # ^N boost suffixes pass through
     assert "Cessna 172" in res.hotwords
     assert "Palo Alto" in res.hotwords
 

@@ -705,8 +705,11 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 > at 0.22 s → 0.13 s with identical text (**no reload between requests**), and the
 > server path matches the vendored CLI batch output on the fixture clip.
 > **P1.5 ✅** — `hotwords/stack.py`: four-layer stack (§8 order: ATC phrases →
-> aircraft/airlines → airport overlay → ownship callsign B2), case-insensitive
-> dedup, `^N` boost suffixes stripped (server mode uses one scalar boost),
+> aircraft/airlines → airport overlay → ownship callsign B2), case-sensitive
+> dedup, per-phrase `^N` boost suffixes passed through (amended 2026-12-17:
+> the runtime honors them in server mode as endpoint bonuses; the request
+> scalar `hotwords_boost` stays the start/continuation default — the original
+> "server mode uses one scalar boost" assumption was wrong),
 > callsign sanitized (1–16 chars, rejected — never truncated — when malformed);
 > `update()` is idempotent on unchanged inputs (no version bump) and swaps the
 > immutable snapshot atomically, so in-flight inference keeps its stack and the

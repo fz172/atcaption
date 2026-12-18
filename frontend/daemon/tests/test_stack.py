@@ -37,7 +37,7 @@ def env(tmp_path):
         "# comment line\n"
         "\n"
         "roger\n"
-        "wilco^3.0\n"          # boost suffix must be stripped (server mode: scalar boost)
+        "wilco^3.0\n"          # boost suffix passes through (runtime endpoint bonus)
         "maintain two seven zero\n"
     )
     airlines = tmp_path / "airlines.txt"
@@ -59,10 +59,12 @@ def env(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_parse_strips_comments_blanks_and_boost_suffixes(tmp_path):
+def test_parse_strips_comments_and_blanks_keeps_boost_suffixes(tmp_path):
+    # Per-phrase ^N suffixes ride through to the server payload (runtime
+    # endpoint bonus) — only comments/blanks are stripped. Amended 2026-12-17.
     f = tmp_path / "hw.txt"
     f.write_text("# c\n\nroger\nwilco^3.0\n  spaced  \nphrase^2\n")
-    assert _parse_hotword_file(f) == ["roger", "wilco", "spaced", "phrase"]
+    assert _parse_hotword_file(f) == ["roger", "wilco^3.0", "spaced", "phrase^2"]
 
 
 def test_parse_missing_file_is_empty(tmp_path):
@@ -89,7 +91,7 @@ def test_layer_order_and_content(env):
     mgr = make()
     s = mgr.current()
     # Layers 1+2 loaded at construction; no location yet → no overlay.
-    assert s.hotwords[:4] == ("roger", "wilco", "maintain two seven zero", "Cessna 172")
+    assert s.hotwords[:4] == ("roger", "wilco^3.0", "maintain two seven zero", "Cessna 172")
     assert s.overlay_id is None
     assert s.layer_counts == {"atc": 3, "airlines": 2, "total": 5}
     assert s.version == 1
