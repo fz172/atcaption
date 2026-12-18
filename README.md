@@ -2,7 +2,7 @@
 
 Offline cockpit ATC radio transcriber — training data harnessing pipeline, model training/eval, and product inference stack.
 
-**Current product model:** Cohere Transcribe 2 Nano LoRA (**`v8_all`**, 1,198 train clips / 79.8 min, license-clean) on the **CrispASR** runtime (GGUF `q8_0`, 481 MB) with inference-time hotword biasing + extensible plugin post-normalization (including airport runway repair). Decision record: PRD §4.3.1 & [releases/model/README.md](releases/model/README.md).
+**Current product model:** Cohere Transcribe 2 Nano LoRA (**`v9`**, 1,425 train clips / 93.0 min, license-clean) on the **CrispASR** runtime (GGUF `q8_0`, 481 MB) with inference-time hotword biasing + extensible plugin post-normalization (including airport runway repair). Decision record: PRD §4.3.1 & [releases/model/README.md](releases/model/README.md).
 
 **Project Docs:** [PRD.md](PRD.md) | [LiveATC Data Harnessing Eng Doc](docs/liveatc-data-harnessing.md) | [Pi Frontend Requirements](frontend/REQUIREMENTS.md)
 
@@ -76,8 +76,8 @@ atcaption/
 │   └── airport_runways.csv                 # US airport runway inventory (~19.9k airports, post-process plugin)
 ├── models/                                 # CrispASR binary, cached teacher weights, LoRA run provenance (gitignored)
 └── releases/                               # Release artifacts (gitignored except releases/model/README.md)
-    ├── model/                              # FINAL deployable model: v8_all q8_0 GGUF (+ f16, train summary, README)
-    └── atc_lora_dataset_v8_all/            # Current license-clean dataset release (v7 archived in releases/atc_lora_dataset_v7/)
+    ├── model/                              # FINAL deployable model: v9 q8_0 GGUF (+ f16, train summary, README)
+    └── atc_lora_dataset_v9/                # Current license-clean dataset release (v8_all archived in releases/atc_lora_dataset_v8_all/)
 ```
 
 ### Production vs. training split
@@ -149,15 +149,15 @@ there is dev-only: none of it ships to the Pi.
 
 ---
 
-## Product Inference (`v8_all` Cohere + hotwords + plugin post-process)
+## Product Inference (`v9` Cohere + hotwords + plugin post-process)
 
-The production STT path runs the **`v8_all`** GGUF on the **CrispASR** runtime with inference-time
+The production STT path runs the **`v9`** GGUF on the **CrispASR** runtime with inference-time
 hotword biasing and extensible plugin post-normalization (including airport runway repair). This is the stack the Raspberry Pi
 daemon (`frontend/daemon/`) drives via `crispasr --server`; on the desktop it can also be exercised
 in batch mode through `atcaption transcribe` (or `atcaption-train eval --backend crispasr`).
 
 **Batch CLI runs use three vocabulary files** (repeatable `--hotwords-file`; the backend
-concatenates them), while the Pi daemon adds layer 4 (**ownship callsign**) and planned layer 5 (**nearby ADS-B traffic callsigns** from Stratux GDL 90 in P4.5) into a full 5-layer hotword stack. Static lists are generic — no benchmark leakage — so evals stay comparable:
+concatenates them, stripping `#` comment lines — the runtime would otherwise bias on them), while the Pi daemon adds layer 4 (**ownship callsign**) to a **4-layer decoder hotword stack**; GDL 90 traffic callsigns (Stratux `gen_gdl90`, P4.5) deliberately stay **out** of the trie (§8 trie discipline — dynamic tails regressed non-callsign tokens) and feed post-processing via `PostProcessContext.nearby_callsigns` instead. Static lists are generic — no benchmark leakage — so evals stay comparable:
 
 | File | Contents | Location-specific? |
 | :--- | :--- | :--- |
@@ -192,23 +192,23 @@ Notes:
 
 ---
 
-## Current Baseline Benchmarks (`v8_all` product model)
+## Current Baseline Benchmarks (`v9` product model)
 
 Frozen held-out suites: **KPAO** (20 LiveATC tower/ground clips) and **E16** (28 San Martin cockpit
-intercom clips). Product config = `v8_all` `q8_0` + generic/aircraft hotwords + clean mode + post-normalize; full per-clip provenance is in [releases/model/README.md](releases/model/README.md) (including the earlier `v7` baseline: KPAO 33.6% raw / E16 12.0% generic-only, 10.6% with location overlay — plus Whisper/zero-shot references in PRD §4.3.1).
+intercom clips). Product config = `v9` `q8_0` + generic/aircraft hotwords + clean mode + post-normalize; full per-clip provenance (incl. the `v8_all` comparison and the ADS-B-assisted variants) is in [releases/model/README.md](releases/model/README.md) (earlier `v7` baseline: KPAO 33.6% raw / E16 12.0% generic-only, 10.6% with location overlay — plus Whisper/zero-shot references in PRD §4.3.1).
 
 | Benchmark | WER (raw / ATC-norm) | Callsign Accuracy | Number Error Rate | Latency (Metal) |
 | :--- | :---: | :---: | :---: | :---: |
-| KPAO (LiveATC tower/ground) | **32.8%** / **31.9%** | 45.5% | 45.5% | ~0.14 s/clip |
-| E16 (San Martin cockpit) | **6.7%** / **5.9%** | **100.0%** | 14.6% | ~0.12 s/clip |
+| KPAO (LiveATC tower/ground) | **31.5%** / **30.6%** | 50.0% | 39.5% | ~0.14 s/clip |
+| E16 (San Martin cockpit) | **5.3%** / **5.0%** | 94.4% | 6.1% | ~0.12 s/clip |
 
 Historical Whisper-line references (retired as product base): the best in-house Whisper LoRA
 plateaued at KPAO 42.9% / E16 27.6%, and the `jeffreysuu` teacher reached 35.7% / 18.1% but at
 ~6–7 s/clip. Historical PoC exit-criteria notes are tracked in PRD §5.
 
 ## Next Milestones (In Progress)
-1. **Raspberry Pi 5 Frontend (`frontend/`)** — P0–P3 are complete: the cockpit daemon (`frontend/daemon/`, 418 tests green), IPC contract (`frontend/ipc/contract.json`), test harness + regression suite (`atcaption-harness`), environment self-check (`atcaption doctor`), full-stack dev launcher (`./dev.sh`), smoke fixture (`frontend/fixtures/`), and Flutter kiosk UI (`frontend/app/`, 79 tests green, `pi5-64` ARM64 cross-build verified) are built. Next: **P4** (Mac full-stack integration, Stratux `gen_gdl90` GDL 90 UDP:4000 sensor + 5th traffic-callsign hotword layer, manual airport-code fallback, and production CLI/loader readiness fixes) followed by **P5–P6** (Pi 5 packaging, tethered 5" HDMI display + internal Stratux `gen_gdl90` hardware bring-up & ground tests to verify ~2–4 s per 5 s clip).
-2. **Training Data Expansion** — Grow from the current **79.8 min (`v8_all`)** toward the 5–10 h sweet spot
+1. **Raspberry Pi 5 Frontend (`frontend/`)** — P0–P3 are complete: the cockpit daemon (`frontend/daemon/`, 470 tests green), IPC contract (`frontend/ipc/contract.json`), test harness + regression suite (`atcaption-harness`), environment self-check (`atcaption doctor`), full-stack dev launcher (`./dev.sh`), smoke fixture (`frontend/fixtures/`), and Flutter kiosk UI (`frontend/app/`, 83 tests green, `pi5-64` ARM64 cross-build verified) are built. **P4** (Mac full-stack integration, Stratux `gen_gdl90` GDL 90 UDP:4000 sensor path + traffic-callsign post-processing context, live sensor-edge state push, production CLI/loader readiness) is 10/14 done — remaining: the P4.1/P4.2/P4.4 verification runs + the P4.9 release-train switchback (blocked on the official CrispASR `v0.8.61+` binaries), then **P5–P6** (Pi 5 packaging, tethered 5" HDMI display + internal Stratux `gen_gdl90` hardware bring-up & ground tests to verify ~2–4 s per 5 s clip).
+2. **Training Data Expansion** — Grow from the current **93.0 min (`v9`)** toward the 5–10 h sweet spot
    with real in-flight headset-tap audio (keep every release license-clean / LDC-free).
 3. **Quality Push on KPAO** — KPAO tower/ground number talk is the top remaining error cluster
    (num-err 45.5%, callsigns 45.5%); targeted data + hotword + GDL 90 live-traffic work is the highest-value next step.

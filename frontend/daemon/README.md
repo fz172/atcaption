@@ -44,7 +44,8 @@ src/atcaption_daemon/
   stt/                 supervisor.py (crispasr --server lifecycle, §6.1) +
                        server_backend.py (POST /inference client, per-request hotwords)
   hotwords/            overlay.py (airport overlay + runway lookup, §8/P1.6) +
-                       stack.py (four-layer hotword stack; extending to 5-layer with GDL 90 traffic in P4.5)
+                       stack.py (four-layer decoder hotword stack; GDL 90 traffic
+                       callsigns feed post-processing context, not the trie — §8)
   pipeline/            output.py (§6.5: guard → extensible postprocess plugin pipeline + runway data, B4 partial/final split)
   settings/            unified daemon settings store (§7.2/B1: atomic JSON, corrupt→defaults)
 tests/                 pytest suites (contract, shared, audio, gate, stt, hotwords,
@@ -114,6 +115,6 @@ proven by synthetic broken environments), the full-stack dev launcher
 (repo-root `../../dev.sh`), and the post-install smoke fixture
 (`../fixtures/atc_smoke.wav`, byte-exact golden via the daemon path), plus the
 extensible `atcaption.postprocess` + runway plugin wiring (`config/airport_runways.csv`),
-`v8_all` regression baselines, and `queue_depth`/`queue_capacity`/`queue_dropped` IPC telemetry.
-**418 tests green.**
-Next: P4 (Stratux `gen_gdl90` GDL 90 UDP:4000 listener + 5th traffic hotword layer, live sensor-edge `State` push fix, and production CLI/`shared.py`/`doctor`/`version.py` readiness fixes).
+`v9` regression baselines, and `queue_depth`/`queue_capacity`/`queue_dropped` IPC telemetry.
+**470 tests green.**
+Next: finish P4 (P4.1/P4.2/P4.4 verification runs; P4.9 release-train switchback blocked on official CrispASR `v0.8.61+` binaries), then P5 (Pi packaging).

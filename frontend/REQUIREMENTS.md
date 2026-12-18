@@ -2,7 +2,7 @@
 
 **Project:** ATCaption — Cockpit Live ATC Radio Transcriber
 **Scope:** Production frontend running on the Raspberry Pi 5 (Flutter UI + local STT service integration)
-**Status:** Draft v8 (2026-12-16) — P0–P3 complete (`v8_all` production model shipped, extensible post-processing plugin pipeline + runway data, dropped-utterance warning cards, auto-scroll fix); hardware & sensor architecture updated (Q15: GPS HAT retired as obsolete; replaced with internal-only Stratux `gen_gdl90` daemon streaming GDL 90 UDP:4000 on Pi 5 + tethered 5" HDMI capacitive touchscreen, with automatic fallback to manual airport code)
+**Status:** Draft v8 (2026-12-17) — P0–P3 complete (`v9` production model shipped 2026-12-17, superseding `v8_all`; extensible post-processing plugin pipeline + runway data, dropped-utterance warning cards, auto-scroll fix); P4 10/14 (GDL 90 sensor path + post-processing tiers + polish done; verification runs + release-train switchback remain); hardware & sensor architecture updated (Q15: GPS HAT retired as obsolete; replaced with internal-only Stratux `gen_gdl90` daemon streaming GDL 90 UDP:4000 on Pi 5 + tethered 5" HDMI capacitive touchscreen, with automatic fallback to manual airport code)
 **Related Docs:** [../PRD.md](../PRD.md) | [README.md](README.md) | UI mock: [ui/sample_code.dart](ui/sample_code.dart)
 **Last Updated:** 2026-12-16
 
@@ -14,7 +14,7 @@ ATCaption transcribes live US FAA ATC radio audio in the cockpit, 100% offline, 
 presents glanceable, high-contrast captions with critical clearance values and the
 ownship callsign highlighted.
 
-The desktop PoC is complete (Cohere Nano v8_all LoRA, GGUF `q8_0`, superseding the initial v7 PoC — validated via CrispASR; see PRD §4.3.1). This document covers the **Raspberry Pi production frontend**:
+The desktop PoC is complete (Cohere Nano v9 LoRA, GGUF `q8_0`, superseding the v8_all/v7 PoCs — validated via CrispASR; see PRD §4.3.1). This document covers the **Raspberry Pi production frontend**:
 
 1. A **Flutter** application that renders the live transcript and hosts all user settings.
    Flutter is chosen so the team develops on macOS and deploys to the Raspberry Pi
@@ -226,7 +226,7 @@ Diagnostics**.
 ## 6. Streaming & Inference Requirements
 
 ### 6.1 Model residency
-- The STT model (**Cohere Transcribe 2 Nano `v8_all` LoRA, GGUF `q8_0`, ~481 MB file,
+- The STT model (**Cohere Transcribe 2 Nano `v9` LoRA, GGUF `q8_0`, ~481 MB file,
   ~0.7 GB resident**) is **loaded once at daemon start and kept in memory for the
   lifetime of the process** — no unload/reload, no per-message model load.
 - Target: daemon ready to transcribe within ~5 s of boot (measure on hardware).
@@ -302,7 +302,7 @@ flowchart LR
     A["Headset tap -> USB audio / ADC HAT<br/>(16 kHz mono ALSA)"] --> B["atcaption-daemon (Python, systemd, cores 0-2, Nice=-5)"]
     A2["WAV file(s) — dev harness<br/>(--source file, paced replay)"] -.-> B
     B --> C["Energy gate / silence skip"]
-    C --> D["crispasr --server (child process)<br/>Cohere Nano v8_all q8_0 loaded once, warm in RAM<br/>POST /inference per gated clip + per-request hotwords"]
+    C --> D["crispasr --server (child process)<br/>Cohere Nano v9 q8_0 loaded once, warm in RAM<br/>POST /inference per gated clip + per-request hotwords"]
     D --> E["Degeneration guard + post-normalize<br/>(+ runway plugin via airport_runways.csv)"]
     E -->|"Unix socket IPC<br/>transcript / status / drop events"| F["atcaption-ui (Flutter)"]
     STRATUX["Stratux USB sensors<br/>(GPYes GPS + 1090 SDR + 978 UATRadio)"] -.-> R["Internal Stratux gen_gdl90 (core 3, Nice=10)<br/>No Wi-Fi AP / no AHRS -> GDL 90 UDP 127.0.0.1:4000"]
@@ -516,7 +516,7 @@ One release tarball / `dist/` directory containing everything the Pi needs:
 
 | Artifact | Source |
 | --- | --- |
-| `model/model-q8_0.gguf` (~481 MB) | `releases/model/` (`v8_all` product model) |
+| `model/model-q8_0.gguf` (~481 MB) | `releases/model/` (`v9` product model) |
 | `crispasr` Linux ARM64 CPU binary + license notices | CrispASR release assets (verify the `linux-arm64` asset at packaging time) + `THIRD_PARTY_NOTICES.txt` |
 | `daemon/` — `src/atcaption` package + pinned runtime deps + daemon entrypoint + systemd unit | this repo |
 | `config/` — `atc_hotwords.txt`, `aircraft_airlines_hotwords.txt`, `airport_coords.csv` (~25k rows), `airport_runways.csv` (~19.9k airports), default settings | this repo |
@@ -628,7 +628,7 @@ benchmark scoring (`training/benchmarks/cockpit_e16`, `liveatc_kpao`).
 
 Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q12/Q13).
 
-### Task status (updated 2026-12-16)
+### Task status (updated 2026-12-17)
 
 | Phase | Progress | Detail |
 | --- | --- | --- |
@@ -636,11 +636,11 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 | P1 Daemon core | **13/13 ✅** | P1 complete — audio seam, energy gate, STT supervisor/backend, hotword stack + airport overlay, output pipeline, settings store, IPC server, pause/resume, diagnostic logging, ALSA source, GPS |
 | P2 Harness, doctor, dev launch | **6/6 ✅** | P2.1 harness ✅ · P2.2 latency report ✅ (dev baseline: e2e p90 0.38 s vs ≤ 4 s target — `reports/latency-baseline-2026-12-13.md`, post gate-cap) · P2.3 regression suite ✅ (`atcaption-harness regress`: golden diffs + shared WER scorer — green on a clean tree, red on injected changes) · P2.4 doctor ✅ (`atcaption doctor`: 9 checks, exit 0 on macOS dev box; every fail path proven by synthetic broken envs; wired as `atcaption-doctor` script + `atcaption-daemon doctor` + `atcaption-harness doctor`) · P2.5 dev launcher ✅ (repo-root `dev.sh`: doctor preflight → daemon file-replay → `fvm flutter run -d macos`, one session, clean shutdown; UI half of the done-when lands with P3.3) · P2.6 fixture ✅ (`frontend/fixtures/atc_smoke.wav` + manifest; byte-exact golden via the daemon path) — **P2 complete** |
 | P3 Flutter UI | **10/10 ✅** | P3 complete — landscape kiosk shell (`ATCaptionApp`), dark tokens, AF_UNIX JSONL client (`UnixSocketBackend`) + `MockBackend`, cockpit chrome + recovery banner, 200-cap auto-scrolling feed, rich entity highlighter, 5"/7" responsive layout (tested @ DPR 1.0/1.5/2.24), Settings sheet (Cockpit + Diagnostics tabs) + in-app QWERTY keyboard, `set_font_size` + daemon `DEFAULT_FONT_SIZE=24` (`18–34`); ARM64 `pi5-64/app.so` + macOS debug builds green; queue-drop warning cards + auto-scroll fix landed 2026-12-15 |
-| P4 Mac integration | 2/10 | P4.3 ✅ (regression baseline) · P4.8 ✅ (repo docs updated 2026-12-16); remaining in priority order: **P0** `P4.6` live `State` push bug fix + `P4.5` GDL 90 listener & 5th hotword layer → **P1** `P4.7` prod CLI/`shared.py` Pi blockers + `P4.9` threads/`doctor`/`version.py` readiness → **P2** `P4.1` full-stack, `P4.2` UI latency, `P4.4` soak → **P3** `P4.10` code comments/USB GPS reconnect polish |
+| P4 Mac integration | 10/14 | P4.3 ✅ (regression baseline — re-baselined on `v9` 2026-12-17, clip-07 per-asset WER exception) · P4.5 ✅ (GDL 90 listener + traffic→post-processing context) · P4.6 ✅ (live `State` push) · P4.7 ✅ (prod CLI/`shared.py`) · P4.8 ✅ (docs aligned) · P4.10 ✅ (stale-string cleanup + USB GPS reconnect, 2026-12-17) · P4.11–P4.14 ✅ (post-processing tiers 1–3 + ADS-B callsign cleanup) · `P4.9` partial (release-train switchback tracked with P5.1, blocked on official `v0.8.61+` binaries); remaining verification: `P4.1` full-stack run, `P4.2` §6.4 latency legs, `P4.4` soak |
 | P5 Pi packaging | 0/8 | ARM64 bundle path (`pi5-64/app.so`) verified for production UI; adds `--with-stratux` internal `gen_gdl90` templates (`P5.5`/`P5.6`) + hardware bring-up (`P5.8`) |
 | P6 Ground tests | 0/8 | needs Pi hardware (updated for 5" tethered HDMI screen + internal Stratux `gen_gdl90` & fallback shakedown) |
 
-**Test totals: 418 Python (daemon) + 79 Dart (UI) — all green (as of 2026-12-16).**
+**Test totals: 470 Python (daemon) + 83 Dart (UI) — all green (as of 2026-12-17).**
 
 ### P0 — Foundations & toolchain
 
@@ -788,9 +788,9 @@ Build-time decisions are tracked as **B1–B10** below; all are resolved (§14 Q
 | P4.1 | **P2 (Verify)** | **Full-stack dev run:** real daemon (file-replay source + synthetic/replayed GDL 90 stream) + real UI over Unix sockets — not the mock | §11.3 | §11.3 procedure works end-to-end on macOS |
 | P4.2 | **P2 (Verify)** | **Measure §6.4 targets on the dev machine:** final ≤ ~4 s per 5 s clip (projected 2–4 s), partial lag < ~2 s, UI event→display < 100 ms; record report — *daemon-side legs already baselined by P2.2 (`daemon/reports/latency-baseline-2026-12-13.md`); remaining: full-stack + UI legs, and the partial question once a streaming-decode decision exists* | §6.4, §11.2 | Numbers recorded; any miss flagged and root-caused before Pi work |
 | P4.4 | **P2 (Verify)** | **Soak test:** multi-hour file-replay session with GDL 90 traffic churn; watch daemon + UI memory, 200-message cap, log cap, reconnect stability | §10 | No leaks/corruption; §10 memory + performance targets hold |
-| P4.10 | **P3 (Polish)** | **Code-comment, sample-version & USB-reconnect polish:** clean up stale `GPS HAT` / `/dev/serial0` / `v7` / `four-layer` docstrings & CLI help strings (`gps.py`, `settings/__init__.py`, `hotwords/stack.py`, `__main__.py`, `stt/__init__.py`, `stt/server_backend.py`); update `mock_backend.dart` (`mock+model-v8_all`), `contract.json` (`updated` + `abc1234+model-v8_all`), and `settings_sheet.dart` (remove stale `"Read-only in P3"` caption); add optional USB serial reconnect loop in `gps.py` (`SerialNmeaFeed`) for standalone NMEA hot-replug resilience | §7.1, §8 | Zero stale code comments/strings; serial NMEA fallback recovers automatically on USB replug |
+| P4.10 | **Done ✅** | **Code-comment, sample-version & USB-reconnect polish:** stale `GPS HAT` / `/dev/serial0` / `v7` / `four-layer` docstrings & CLI help strings cleaned (`settings/__init__.py`, `hotwords/stack.py` — also documents the §8 trie discipline: GDL 90 traffic feeds post-processing, never the decoder trie — `__main__.py` examples/help, `stt/__init__.py`, `stt/server_backend.py`); `mock_backend.dart` → `mock+model-v9`, `contract.json` sample → `abc1234+model-v9` + `updated: 2026-12-17`, `settings_sheet.dart` stale `"Read-only in P3"` caption removed; **USB serial reconnect loop added** (`gps.py`: `SerialNmeaFeed.read` propagates `OSError` on device loss; the reader thread flags stale + reopens with exponential backoff 0.5→8 s on the stop event, so a USB GPS replug — or a boot-time enumerate race — recovers without a daemon restart; `start()` still raises on a configured-but-missing device, preserving the Q3 runtime warn-and-continue path) — **done: verified in `test_gps.py` (fd-loss + full unplug/replug/recover cycle over a fake feed; 20 GPS tests) and the full 470-test daemon suite** | §7.1, §8 | Zero stale code comments/strings; serial NMEA fallback recovers automatically on USB replug — **both verified 2026-12-17** |
 | P4.14 | **Done ✅** | **Tier 3 callsign, taxiway & N-best post-processing:** (9) **`"Zero Zero"` ↔ `"Sierra Sierra"` VHF confusion** (`_R_SIERRA_ZERO_RE` / `_R_DIGIT_SIERRA_ZERO_RE` in `adsb_callsign.py`, ATIS & `SZ` collision guards); (10) **US towered airport taxiway index & validator** (`frontend/tools/build_airport_index.py --with-taxiways` → `config/airport_taxiways.csv` (`740` airports from FAA `AM_Taxiway` + X-Plane Gateway), `airports.load_taxiways_index`, `HotwordStack.active_taxiways`, `TaxiwayValidatorPlugin` `order=57`, `doctor.py`); (11) **Pure-stdlib N-best beam reranker** (`src/atcaption/postprocess/reranker.py`: `score_atc_domain`, `rerank_candidates` + optional `candidates` plumbing in `server_backend.py`, `pipeline/output.py`, and `runtime.py`) — **done: `liveatc_kpao` WER improved `28.99% → 28.15%` raw / `27.66% → 26.81%` ATC-norm (`Z X2 → Z Y2`, `J2 J → Y2 J`) with `0` regressions across `456` E16/KLGB clips** | §6.5, §8 | Zero false positives on baseline benchmarks; measurable WER/callsign lift on `liveatc_kpao` clips like `00 Zulu` and taxiway clearances |
-| P4.3 | **Done ✅** | **Regression baseline:** store expected transcripts + latency baseline; wire into P2.3 — **done: expected transcripts stored in `daemon/tests/assets/atc/manifest.json` (the P2.3 goldens), latency baseline in `daemon/reports/latency-baseline-2026-12-13.{md,jsonl}`, both consumed by `atcaption-harness regress`** | §11.2 | `harness regress` green on a clean checkout, red on injected text changes — **both directions tested (real-stack pytest: clean tree → exit 0; perturbed golden → exit 1)** |
+| P4.3 | **Done ✅** | **Regression baseline:** store expected transcripts + latency baseline; wire into P2.3 — **done: expected transcripts stored in `daemon/tests/assets/atc/manifest.json` (the P2.3 goldens), latency baseline in `daemon/reports/latency-baseline-2026-12-13.{md,jsonl}`, both consumed by `atcaption-harness regress`** — re-baselined on the `v9` release model 2026-12-17 at promotion (10/10 green; the new per-asset `max_wer` manifest field carries the one documented exception: clip 07's v9 gated-window regression "airport in sight"→"airport side", WER 0.18 ≤ 0.20 asset bound, rationale in the asset note) | §11.2 | `harness regress` green on a clean checkout, red on injected text changes — **both directions tested (real-stack pytest: clean tree → exit 0; perturbed golden → exit 1)** |
 | P4.8 | **Done ✅** | **Documentation alignment (2026-12-16):** updated `README.md`, `PRD.md`, `frontend/README.md`, `frontend/daemon/README.md`, `frontend/app/README.md`, and `frontend/REQUIREMENTS.md` to reflect `v8_all`, 5-layer hotwords, tethered 5" HDMI display, Stratux `gen_gdl90` GDL 90 UDP:4000, and current test totals (**418 Python + 79 Dart**) | §1–§15, PRD | Docs across root, daemon, and Flutter UI agree on current architecture, hardware plan, and task list |
 | P4.11 | **Done ✅** | **ADS-B callsign cleanup post-processing plugin (`adsb_callsign.py`) + `PostProcessContext.nearby_callsigns`:** added pure-stdlib `AdsbCallsignCleanupPlugin` (`Stage.CONTEXT`, order `58`, `mode='display'`) and `nearby_callsigns` context field covering FAA N-number length caps (>5 chars), garbled digits (`ine`/`line`), phonetically weighted NATO cleanup with ATC stopword & ATIS `"information November"` guards, anchored 1-digit edits, and unique-tail tie-breaking; verified across KPAO (`50.0% → 54.5%` callsigns, `28.94% → 28.09%` ATC-norm WER), `cockpit_e16` (`100%` callsigns, `0` regressions), and E16 flight 2 (`6/6` clean repairs, `0` false positives) | §6.5, §8 | Built-in `adsb_callsign_cleanup` auto-discovered & green across all rules/guards in `test_postprocess_plugins.py` and full Python suite |
 | P4.12 | **Done ✅** | **Tier 1 callsign & number post-processing (`phrase_context.py`, `frequency_context.py`, `adsb_callsign.py`, `session_memory.py`, `config/airport_frequencies.csv`):** shipped (1) thread-safe 300 s `SessionCallsignMemory` (`min_hits=2`) wired into `DaemonRuntime`; (2) `AtcPhraseCleanupPlugin` (`order=52`: contextual `4/for`, `<active_rwy>4`, `2/to`, `enter the 45`, `Test -> Cessna`); (3) `R3_lead` (`fly 32 -> 532`) + `R6_cessna7` (`74 Mike Echo -> Cessna 4 Mike Echo`); (4) OurAirports `config/airport_frequencies.csv` (`3,903` airports) + `HotwordStack.active_frequencies` + `FrequencyValidatorPlugin` (`order=59`, snapping shorthand `18.6`/`eighteen six`/`186` & 1-digit errors) | §6.5, §8 | All 13 built-in plugins & `SessionCallsignMemory` tested (`test_postprocess_plugins.py`, `test_session_memory.py`, `test_stack.py`); KPAO WER `29.83% → 28.57%` raw / `28.09% → 26.81%` norm with zero `#35` single-hit poisoning |

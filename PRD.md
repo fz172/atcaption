@@ -1,7 +1,7 @@
 # Product Requirements Document (PRD): ATCaption
 
 **Project:** ATCaption — Cockpit Live ATC Radio Transcriber  
-**Status:** Desktop PoC & Milestone 1 software complete — **`v8_all`** Cohere model shipped; Pi daemon, test harness, and Flutter kiosk UI complete (P0–P3 ✅; 418 daemon + 79 Flutter tests); hardware plan updated to Pi 5 + tethered 5" HDMI display + internal Stratux `gen_gdl90` (GDL 90 UDP:4000) with manual airport fallback; P4–P6 in progress  
+**Status:** Desktop PoC & Milestone 1 software complete — **`v9`** Cohere model shipped (2026-12-17; supersedes `v8_all`); Pi daemon, test harness, and Flutter kiosk UI complete (P0–P3 ✅; 470 daemon + 83 Flutter tests); hardware plan updated to Pi 5 + tethered 5" HDMI display + internal Stratux `gen_gdl90` (GDL 90 UDP:4000) with manual airport fallback; P4–P6 in progress  
 **Target Platform:** Raspberry Pi 5 (Desktop-First PoC on Apple Silicon MacBook M5)  
 **Target Budget:** $250 – $500 USD  
 **Related Docs:** [README.md](README.md) | [LiveATC Data Harnessing Eng Doc](docs/liveatc-data-harnessing.md) | [Pi Frontend Requirements](frontend/REQUIREMENTS.md)  
@@ -38,13 +38,13 @@ General aviation pilots operating in busy airspace (e.g., NorCal Approach, Class
 - Stuck-mic and repetition failure modes are handled at decode time by the **degeneration guard** (repetition-loop truncation, default-on in the CrispASR backend) instead of a hard clip cap.
 
 ### 2.2 Real-Time Offline Speech-to-Text (STT)
-- Transcribe short ATC bursts (typically **2–6 seconds**) locally using the **CrispASR** runtime with **Cohere Transcribe 2 Nano**, fine-tuned on US FAA audio (custom LoRA merged and quantized to GGUF **`q8_0`**, ~481 MB file, ~0.7 GB resident). Current product model: **`v8_all`** (1,198 train clips / 79.8 min, LDC-free; supersedes the initial v7 PoC — see [releases/model/README.md](releases/model/README.md) & §4.3.1).
-- Domain conditioning is **inference-time hotword biasing** (Aho-Corasick logit bias under greedy decoding; swappable per invocation, no retraining), assembled by the daemon into a **5-layer hotword stack**:
+- Transcribe short ATC bursts (typically **2–6 seconds**) locally using the **CrispASR** runtime with **Cohere Transcribe 2 Nano**, fine-tuned on US FAA audio (custom LoRA merged and quantized to GGUF **`q8_0`**, ~481 MB file, ~0.7 GB resident). Current product model: **`v9`** (1,425 train clips / 93.0 min, LDC-free; supersedes `v8_all`/v7 — see [releases/model/README.md](releases/model/README.md) & §4.3.1).
+- Domain conditioning is **inference-time hotword biasing** (Aho-Corasick logit bias under greedy decoding; swappable per invocation, no retraining), assembled by the daemon into a **4-layer decoder hotword stack**:
   1. `config/atc_hotwords.txt` — generic FAA/CTAF phraseology,
   2. `config/aircraft_airlines_hotwords.txt` — ~90 aircraft types + US airline radio callsigns,
   3. a **location overlay** generated from the ownship position (Stratux GDL 90 GPS fix or manual airport-code fallback) via `frontend/tools/find_airports.py` / `atcaption.airports` (K nearest airports → spoken names, e.g. `Palo Alto`, `San Martin`),
-  4. **ownship callsign** (`TAIL`, configured by the pilot),
-  5. **nearby ADS-B traffic callsigns** from the internal Stratux `gen_gdl90` GDL 90 stream (P4.5; omitted cleanly when unavailable).
+  4. **ownship callsign** (`TAIL`, configured by the pilot).
+  Dynamic **nearby ADS-B traffic callsigns** from the internal Stratux `gen_gdl90` GDL 90 stream (P4.5) deliberately stay **out of the decoder trie** — KPAO/E16 measurements showed 20–30 dynamic tails cause cross-talk regressions on non-callsign tokens (runways, AWOS numbers) — and instead feed post-processing via `PostProcessContext.nearby_callsigns` (omitted cleanly when the stream is unavailable).
 - Standardize transcript output to **numeric digits** (`270`, `29.92`, `135.15`, `1200`) rather than spelled-out words via the extensible, pure-stdlib **`atcaption.postprocess`** plugin pipeline (digits, AWOS dew point, and airport runway validation via `config/airport_runways.csv`) for instant cockpit scanability.
 
 ### 2.3 Entity Highlighting & Optional LLM Parsing
@@ -124,7 +124,7 @@ To capture clean VHF radio audio without alternator whine, clipping, or panel im
 flowchart LR
     A["Headset Tap (3.5mm)"] --> B["Kopul GLI-35 Isolator"]
     B --> C["StarTech USB Audio (16kHz Mono)"]
-    C --> D["CrispASR Server Runtime<br/>(Cohere Nano v8_all LoRA, GGUF q8_0,<br/>greedy decode)"]
+    C --> D["CrispASR Server Runtime<br/>(Cohere Nano v9 LoRA, GGUF q8_0,<br/>greedy decode)"]
     STX["Internal Stratux gen_gdl90<br/>(GDL 90 UDP:4000, fail-open -> manual airport)"] -.->|"GPS + nearby traffic callsigns"| D
     HW["5-Layer Hotwords<br/>(ATC + airlines + airport + ownship + GDL 90 traffic)"] -.-> D
     D --> E["Degeneration Guard + Plugin Post-Process (+ runways)"]
@@ -217,8 +217,8 @@ Measured on the two frozen benchmarks — KPAO (LiveATC tower/ground, 20 clips) 
 ### Objective
 Validate US FAA transcription quality and latency on a **MacBook M5** using the **exact quantized GGUF weights** intended for the Raspberry Pi 5 *before* purchasing hardware or building the UI.
 
-### Status: desktop validation COMPLETE (v7 PoC exit criteria; `v8_all` shipped 2026-12)
-Executed against the frozen KPAO/E16 benchmarks and the 266-clip v5-test split with the CrispASR runtime; **`v8_all`** subsequently shipped (see [releases/model/README.md](releases/model/README.md): **E16 WER 6.7% / 100.0% callsigns**, **KPAO WER 32.8% / 45.5% callsigns**). Physical Pi 5 hardware bring-up (Milestone 2) is the next hardware gate.
+### Status: desktop validation COMPLETE (v7 PoC exit criteria; `v8_all` shipped 2026-12; `v9` shipped 2026-12-17)
+Executed against the frozen KPAO/E16 benchmarks and the 266-clip v5-test split with the CrispASR runtime; **`v8_all`** subsequently shipped (see [releases/model/README.md](releases/model/README.md): **E16 WER 6.7% / 100.0% callsigns**, **KPAO WER 32.8% / 45.5% callsigns**), and **`v9`** superseded it on 2026-12-17 (**KPAO 30.6% / E16 5.0% ATC-norm WER**; KPAO num-err 50.0% → 39.5% — full comparison + the one E16 callsign-clip counterpoint in the release README). Physical Pi 5 hardware bring-up (Milestone 2) is the next hardware gate.
 
 ### Execution Phases (as executed)
 1. **Phase 1 — Collect & Prepare Dataset:** LiveATC archives + cockpit intercom recordings → Silero VAD slicing → jeffreysuu teacher drafts → human audit → normalized AudioFolder releases (v1 → v7; v7 = license-clean, LDC-free).
@@ -240,7 +240,7 @@ Executed against the frozen KPAO/E16 benchmarks and the 266-clip v5-test split w
 - LiveATC dataset slicing/auto-labeling pipeline built and exercised (releases v1 → v7); Cohere Transcribe 2 Nano LoRA trained on MacBook M5, exported to GGUF `q8_0`; validated on frozen KPAO/E16 benchmarks (decision record §4.3.1). The original `whisper-small.en` + `Q5_1` scope was superseded by the measured Cohere bake-off; exit-criteria status in §5.
 
 ### Milestone 1 — Desktop Live-Caption UI & Regex Highlighter ✅ DONE (2026-12-15)
-- High-contrast cockpit kiosk UI built (`frontend/app/` backed by `frontend/daemon/` over Unix-socket IPC; P0–P3 complete in [frontend/REQUIREMENTS.md](frontend/REQUIREMENTS.md); **418 Python + 79 Dart tests** green, `pi5-64` ARM64 cross-build verified).
+- High-contrast cockpit kiosk UI built (`frontend/app/` backed by `frontend/daemon/` over Unix-socket IPC; P0–P3 complete in [frontend/REQUIREMENTS.md](frontend/REQUIREMENTS.md); **470 Python + 83 Dart tests** green, `pi5-64` ARM64 cross-build verified).
 - Implemented Dart `regex` entity highlighting (`transcript_highlighter.dart`) for tail numbers, altitudes, headings, runways, squawks, frequencies, and altimeter settings, plus queue-drop warning cards and auto-scroll.
 - Added unified daemon hotword management (generic + aircraft/airline lists + airport overlays via `atcaption.airports`, ownship callsign layer, and extensible `atcaption.postprocess` plugin pipeline + runway data); remaining Mac integration work (`P4`, incl. Stratux GDL 90 `0x00`/`0x0A`/`0x14` + 5th traffic hotword layer) is tracked in [frontend/REQUIREMENTS.md](frontend/REQUIREMENTS.md) §15.
 
@@ -252,7 +252,7 @@ Executed against the frozen KPAO/E16 benchmarks and the 266-clip v5-test split w
 
 ### Milestone 3 — Cockpit Enclosure, Flight Testing & Real-Audio Fine-Tuning
 - Design/build a compact cockpit-mountable enclosure for the tucked-away Pi 5 + Stratux antennas with active cooling airflow, plus a mount + sunlight glare hood for the tethered 5" HDMI screen.
-- Record real in-flight headset-tap audio (with pilot consent/safety pilot) and expand the training dataset toward **5–10 hours** (`v8_all` stands at **79.8 min**) to adapt to genuine cockpit intercom acoustics and engine noise; keep every release license-clean (no LDC material).
+- Record real in-flight headset-tap audio (with pilot consent/safety pilot) and expand the training dataset toward **5–10 hours** (`v9` stands at **93.0 min**) to adapt to genuine cockpit intercom acoustics and engine noise; keep every release license-clean (no LDC material).
 - Iterate on typography, contrast, and touch ergonomics based on VFR/IFR flight-test feedback.
 
 ### Milestone 4 — Optional AI HAT+ 2 & Smart Cockpit Extensions

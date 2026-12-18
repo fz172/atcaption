@@ -20,7 +20,7 @@ Flutter, check the flutterpi_tool changelog first (§2).
 ```sh
 # from this directory (fvm picks the pinned SDK from .fvmrc)
 fvm flutter pub get
-fvm flutter test                 # 79 Dart tests: IPC contract, Unix socket client, highlighter, squelch, drop warnings, auto-scroll, responsive UI
+fvm flutter test                 # 83 Dart tests: IPC contract, Unix socket client, highlighter, squelch, drop warnings, auto-scroll, responsive UI
 fvm flutter analyze
 fvm flutter run -d macos         # connects to daemon Unix socket (or --dart-define=ATCAPTION_MOCK=true for standalone mock)
 
