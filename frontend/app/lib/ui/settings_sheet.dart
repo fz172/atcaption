@@ -560,20 +560,25 @@ class _CockpitSettingsSheetState extends State<_CockpitSettingsSheet> {
             const SizedBox(height: 8),
             _DiagKeyValue(
               label: 'GPS Status',
-              value: s.gpsAvailable
-                  ? (s.gpsLat != null && s.gpsLon != null
-                      ? 'AVAILABLE (${s.gpsLat!.toStringAsFixed(4)}, ${s.gpsLon!.toStringAsFixed(4)})'
-                      : 'AVAILABLE')
-                  : 'UNAVAILABLE',
-              valueColor:
-                  s.gpsAvailable ? CockpitTokens.liveGreen : CockpitTokens.textMuted,
+              value: switch (c.gpsStatus) {
+                SubsystemStatus.ok => (s.gpsLat != null && s.gpsLon != null)
+                    ? 'AVAILABLE (${s.gpsLat!.toStringAsFixed(4)}, ${s.gpsLon!.toStringAsFixed(4)})'
+                    : 'AVAILABLE',
+                SubsystemStatus.down => 'UNAVAILABLE',
+                SubsystemStatus.unknown => 'UNKNOWN — no daemon link',
+              },
+              valueColor: switch (c.gpsStatus) {
+                SubsystemStatus.ok => CockpitTokens.liveGreen,
+                SubsystemStatus.down => CockpitTokens.alertAccent,
+                SubsystemStatus.unknown => CockpitTokens.textMuted,
+              },
               valueKey: const Key('diag_gps_status'),
             ),
             const SizedBox(height: 8),
             _DiagKeyValue(
-              label: 'GDL 90 (Stratux)',
-              value: c.radioStatusText,
-              valueColor: switch (c.radioStatus) {
+              label: 'ADS-B (GDL 90)',
+              value: c.adsbStatusText,
+              valueColor: switch (c.adsbStatus) {
                 SubsystemStatus.ok => CockpitTokens.liveGreen,
                 SubsystemStatus.down => CockpitTokens.alertAccent,
                 SubsystemStatus.unknown => CockpitTokens.textMuted,

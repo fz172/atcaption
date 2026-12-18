@@ -6,8 +6,10 @@
 ///   copy says "UNKNOWN — no daemon link";
 /// * audio `down` — daemon `rx: 'error'` (capture/STT failure) → mic struck
 ///   through, copy carries the daemon's detail;
-/// * radio `down` — GDL 90 feed offline (daemon stale-detection) → tower
+/// * ADS-B `down` — GDL 90 feed offline (daemon stale-detection) → tower
 ///   struck through, copy "NO SIGNAL";
+/// * GPS `down` — no fix (manual airport code fallback active) → pin struck
+///   through, copy "UNAVAILABLE";
 /// * `ok` — green, no slash; paused is a deliberate user state, not a fault.
 library;
 
@@ -37,7 +39,9 @@ class StatusFakeBackend implements AtcaptionBackend {
     'location': 'KPAO',
     'location_name': 'Palo Alto Airport',
     'location_source': 'manual',
-    'gps_available': false,
+    'gps_available': true,
+    'gps_lat': 37.4619,
+    'gps_lon': -122.1062,
     'radius_nm': 50.0,
     'callsign': 'N532SL',
     'squelch': 0.02,
@@ -137,9 +141,11 @@ void main() {
       addTearDown(c.dispose);
 
       expect(c.audioStatus, SubsystemStatus.unknown);
-      expect(c.radioStatus, SubsystemStatus.unknown);
+      expect(c.adsbStatus, SubsystemStatus.unknown);
+      expect(c.gpsStatus, SubsystemStatus.unknown);
       expect(c.audioStatusText, 'UNKNOWN — no daemon link');
-      expect(c.radioStatusText, 'UNKNOWN — no daemon link');
+      expect(c.adsbStatusText, 'UNKNOWN — no daemon link');
+      expect(c.gpsStatusText, 'UNKNOWN — no daemon link');
 
       backend.emitConnection(
         const ConnectionUpdate(ConnectionStatus.connected, '/tmp/status-test.sock'),
@@ -148,20 +154,28 @@ void main() {
       await flush();
       expect(c.audioStatus, SubsystemStatus.ok);
       expect(c.audioStatusText, 'OK');
-      expect(c.radioStatus, SubsystemStatus.ok);
-      expect(c.radioStatusText, 'ONLINE (5 nearby)');
+      expect(c.adsbStatus, SubsystemStatus.ok);
+      expect(c.adsbStatusText, 'ONLINE (5 nearby)');
+      expect(c.gpsStatus, SubsystemStatus.ok);
+      expect(c.gpsStatusText, 'AVAILABLE');
 
       backend.emitEvent(Status(state: 'error', detail: 'capture failed: device busy'));
       await flush();
       expect(c.audioStatus, SubsystemStatus.down);
       expect(c.audioStatusText, 'ERROR — capture failed: device busy');
-      // Radio health is independent of the audio chain.
-      expect(c.radioStatus, SubsystemStatus.ok);
+      // ADS-B and GPS health are independent of the audio chain.
+      expect(c.adsbStatus, SubsystemStatus.ok);
 
       backend.emitState(gdl90: false);
       await flush();
-      expect(c.radioStatus, SubsystemStatus.down);
-      expect(c.radioStatusText, 'NO SIGNAL');
+      expect(c.adsbStatus, SubsystemStatus.down);
+      expect(c.adsbStatusText, 'NO SIGNAL');
+
+      backend.settingsState['gps_available'] = false;
+      backend.emitState();
+      await flush();
+      expect(c.gpsStatus, SubsystemStatus.down);
+      expect(c.gpsStatusText, 'UNAVAILABLE');
     });
 
     test('paused is a deliberate state, not an audio fault', () async {
@@ -194,13 +208,15 @@ void main() {
       await pumpCockpit(tester);
 
       expect(find.byKey(const Key('status_indicators')), findsOneWidget);
+      expect(_lightStatus(tester, const Key('status_gps_indicator')),
+          SubsystemStatus.ok);
       expect(_lightStatus(tester, const Key('status_audio_indicator')),
           SubsystemStatus.ok);
-      expect(_lightStatus(tester, const Key('status_radio_indicator')),
+      expect(_lightStatus(tester, const Key('status_adsb_indicator')),
           SubsystemStatus.ok);
       expect(
         find.descendant(
-          of: find.byKey(const Key('status_audio_indicator')),
+          of: find.byKey(const Key('status_gps_indicator')),
           matching: find.byType(CustomPaint),
         ),
         findsNothing,
@@ -208,7 +224,7 @@ void main() {
       );
       expect(
         find.descendant(
-          of: find.byKey(const Key('status_radio_indicator')),
+          of: find.byKey(const Key('status_adsb_indicator')),
           matching: find.byType(CustomPaint),
         ),
         findsNothing,
@@ -231,18 +247,53 @@ void main() {
         findsOneWidget,
         reason: 'down light paints the slash',
       );
-      expect(_lightStatus(tester, const Key('status_radio_indicator')),
+      expect(_lightStatus(tester, const Key('status_adsb_indicator')),
           SubsystemStatus.ok);
 
       backend.emitState(rx: 'listening', gdl90: false);
       await tester.pumpAndSettle();
-      expect(_lightStatus(tester, const Key('status_radio_indicator')),
+      expect(_lightStatus(tester, const Key('status_adsb_indicator')),
           SubsystemStatus.down);
       expect(_lightStatus(tester, const Key('status_audio_indicator')),
           SubsystemStatus.ok);
     });
 
-    testWidgets('daemon link loss → both lights unknown (struck through)',
+    testWidgets('GPS fix loss strikes the pin, leaves ADS-B and mic green',
+        (tester) async {
+      final backend = await pumpCockpit(tester);
+
+      backend.settingsState['gps_available'] = false;
+      backend.emitState();
+      await tester.pumpAndSettle();
+
+      expect(_lightStatus(tester, const Key('status_gps_indicator')),
+          SubsystemStatus.down);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('status_gps_indicator')),
+          matching: find.byType(CustomPaint),
+        ),
+        findsOneWidget,
+        reason: 'down light paints the slash',
+      );
+      expect(_lightStatus(tester, const Key('status_adsb_indicator')),
+          SubsystemStatus.ok);
+      expect(_lightStatus(tester, const Key('status_audio_indicator')),
+          SubsystemStatus.ok);
+    });
+
+    testWidgets('lights order left to right: GPS, ADS-B, mic', (tester) async {
+      await pumpCockpit(tester);
+
+      double xOf(Key key) => tester.getTopLeft(find.byKey(key)).dx;
+      final gps = xOf(const Key('status_gps_indicator'));
+      final adsb = xOf(const Key('status_adsb_indicator'));
+      final mic = xOf(const Key('status_audio_indicator'));
+      expect(gps < adsb, isTrue, reason: 'GPS sits left of ADS-B');
+      expect(adsb < mic, isTrue, reason: 'ADS-B sits left of the mic');
+    });
+
+    testWidgets('daemon link loss → all lights unknown (struck through)',
         (tester) async {
       final backend = await pumpCockpit(tester);
 
@@ -253,7 +304,9 @@ void main() {
 
       expect(_lightStatus(tester, const Key('status_audio_indicator')),
           SubsystemStatus.unknown);
-      expect(_lightStatus(tester, const Key('status_radio_indicator')),
+      expect(_lightStatus(tester, const Key('status_adsb_indicator')),
+          SubsystemStatus.unknown);
+      expect(_lightStatus(tester, const Key('status_gps_indicator')),
           SubsystemStatus.unknown);
     });
 
@@ -261,7 +314,7 @@ void main() {
         (tester) async {
       await pumpCockpit(tester);
 
-      await tester.tap(find.byKey(const Key('status_radio_indicator')));
+      await tester.tap(find.byKey(const Key('status_adsb_indicator')));
       await tester.pumpAndSettle();
 
       // Diagnostics-tab-only content is on screen.
@@ -272,8 +325,9 @@ void main() {
     testWidgets('lights render in compact (800×480 kiosk) layout',
         (tester) async {
       await pumpCockpit(tester, size: const Size(800, 480));
+      expect(find.byKey(const Key('status_gps_indicator')), findsOneWidget);
       expect(find.byKey(const Key('status_audio_indicator')), findsOneWidget);
-      expect(find.byKey(const Key('status_radio_indicator')), findsOneWidget);
+      expect(find.byKey(const Key('status_adsb_indicator')), findsOneWidget);
     });
   });
 
@@ -333,7 +387,7 @@ void main() {
       await tester.tap(find.byKey(const Key('tab_diagnostics')));
       await tester.pumpAndSettle();
 
-      expect(find.text('UNKNOWN — no daemon link'), findsNWidgets(2));
+      expect(find.text('UNKNOWN — no daemon link'), findsNWidgets(3));
     });
   });
 }

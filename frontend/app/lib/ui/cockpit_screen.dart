@@ -349,8 +349,9 @@ class _CockpitScreenState extends State<CockpitScreen> {
             ),
           ),
           SizedBox(width: isCompact ? 8 : 12),
-          // Subsystem annunciators: audio (mic) + radio feed (tower) —
-          // green = working, red slash = down/unverified; tap → Diagnostics.
+          // Subsystem annunciators: GPS (pin) + ADS-B feed (tower) + audio
+          // (mic) — green = working, red slash = down/unverified; tap →
+          // Diagnostics.
           StatusIndicators(
             key: const Key('status_indicators'),
             controller: c,

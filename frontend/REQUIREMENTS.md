@@ -190,10 +190,11 @@ the earlier standalone "diagnostics corner" placement; amends **B9**):
      IPC connection state (`Connected` / `Reconnecting…` / `Offline`) + socket path, RX
      pipeline state + detail.
    - *Sensors & Audio:* Active location & location source (`GPS` vs. `MANUAL` vs. `NONE`),
-     audio capture chain status (`OK` / `ERROR — <detail>` / `UNKNOWN — no daemon link`,
-     mirrored by the header mic annunciator),
-     GDL 90 / Stratux feed status & nearby traffic count (`ONLINE (N nearby)` vs. `NO SIGNAL`,
-     mirrored by the header tower annunciator),
+     audio capture chain status (`OK` / `ERROR — <detail>` / `UNKNOWN — no daemon link`),
+     GPS fix status (`AVAILABLE` vs. `UNAVAILABLE`), and ADS-B feed status with
+     nearby traffic count (`ONLINE (N nearby)` vs. `NO SIGNAL`) — each mirrored
+     by a header annunciator, left to right: GPS pin, ADS-B tower, mic
+     (green = working; red slash = down/unverified; tap → this tab),
      audio input device (`state.settings.audio_device`, read-only in P3; interactive ALSA
      card picker activates in P5/P6 when Pi hardware and device-list/set IPC land),
      diagnostic recording status (`ON`/`OFF`), and transcript buffer count (`N / 200`).

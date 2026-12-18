@@ -1,15 +1,15 @@
-/// Header status annunciators — the cockpit's "instrument lights" for the two
-/// subsystems a pilot must see at a glance: **audio capture** (mic) and the
-/// **radio feed / connectivity** (GDL 90 tower).
+/// Header status annunciators — the cockpit's "instrument lights" for the
+/// three subsystems a pilot must see at a glance, left to right: **GPS**
+/// (location pin), **ADS-B feed** (GDL 90 tower), **audio capture** (mic).
 ///
 /// Visual language (fail-visible, matching the product's annunciator grammar):
 /// * green icon — verified working right now;
 /// * red icon with a diagonal slash — NOT working, or unverifiable (daemon
 ///   link down). The exact reason lives in Settings → Diagnostics
-///   ("Audio Capture" / "GDL 90 (Stratux)" rows); tapping either light opens
-///   that tab.
+///   ("GPS Status" / "ADS-B (GDL 90)" / "Audio Capture" rows); tapping either
+///   light opens that tab.
 ///
-/// The slash is painted (not a Material `_off` glyph) so both indicators share
+/// The slash is painted (not a Material `_off` glyph) so all indicators share
 /// one identical stroke treatment, and a dark halo under the stroke keeps it
 /// legible over the icon's own lines on the header surface.
 library;
@@ -34,25 +34,36 @@ class StatusIndicators extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = controller;
+    final gap = compact ? 0.0 : 4.0;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
+        StatusLight(
+          key: const Key('status_gps_indicator'),
+          icon: Icons.location_on_rounded,
+          label: 'GPS',
+          status: c.gpsStatus,
+          statusText: c.gpsStatusText,
+          compact: compact,
+          onTap: onTap,
+        ),
+        SizedBox(width: gap),
+        StatusLight(
+          key: const Key('status_adsb_indicator'),
+          icon: Icons.cell_tower_rounded,
+          label: 'ADS-B',
+          status: c.adsbStatus,
+          statusText: c.adsbStatusText,
+          compact: compact,
+          onTap: onTap,
+        ),
+        SizedBox(width: gap),
         StatusLight(
           key: const Key('status_audio_indicator'),
           icon: Icons.mic_rounded,
           label: 'Audio',
           status: c.audioStatus,
           statusText: c.audioStatusText,
-          compact: compact,
-          onTap: onTap,
-        ),
-        SizedBox(width: compact ? 0 : 4),
-        StatusLight(
-          key: const Key('status_radio_indicator'),
-          icon: Icons.cell_tower_rounded,
-          label: 'Radio feed',
-          status: c.radioStatus,
-          statusText: c.radioStatusText,
           compact: compact,
           onTap: onTap,
         ),

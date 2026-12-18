@@ -293,11 +293,30 @@ class CockpitController extends ChangeNotifier {
     return hasRxError ? SubsystemStatus.down : SubsystemStatus.ok;
   }
 
-  /// Radio feed (GDL 90 / Stratux) health — the daemon's own feed monitor
+  /// GPS fix health. No fix is a designed degraded state (Manual Airport Code
+  /// fallback, REQUIREMENTS §4) rather than an equipment fault — but on the Pi
+  /// deployment Stratux supplies the fix, so losing it still merits a light.
+  SubsystemStatus get gpsStatus {
+    if (!isConnected) return SubsystemStatus.unknown;
+    return _settings.gpsAvailable ? SubsystemStatus.ok : SubsystemStatus.down;
+  }
+
+  /// ADS-B feed (GDL 90 / Stratux) health — the daemon's own feed monitor
   /// (first packet received, then stale after `gdl90_stale_sec` of silence).
-  SubsystemStatus get radioStatus {
+  SubsystemStatus get adsbStatus {
     if (!isConnected) return SubsystemStatus.unknown;
     return _gdl90Available ? SubsystemStatus.ok : SubsystemStatus.down;
+  }
+
+  String get gpsStatusText {
+    switch (gpsStatus) {
+      case SubsystemStatus.ok:
+        return 'AVAILABLE';
+      case SubsystemStatus.down:
+        return 'UNAVAILABLE';
+      case SubsystemStatus.unknown:
+        return 'UNKNOWN — no daemon link';
+    }
   }
 
   String get audioStatusText {
@@ -311,8 +330,8 @@ class CockpitController extends ChangeNotifier {
     }
   }
 
-  String get radioStatusText {
-    switch (radioStatus) {
+  String get adsbStatusText {
+    switch (adsbStatus) {
       case SubsystemStatus.ok:
         return 'ONLINE ($gdl90TrafficCount nearby)';
       case SubsystemStatus.down:
