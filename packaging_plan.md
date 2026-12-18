@@ -1,6 +1,11 @@
 # Phase 5 packaging plan — bare SD card → working cockpit Pi
 
-**Status:** DRAFT for review (2026-12-17) · before any packaging code is written.
+**Status:** APPROVED + BUILT (2026-12-17) — tooling implemented per §12 commit
+sequence, dev-verified (tests + real artifact run); hardware runs pending.
+First ship-ready artifact: `dist/atcaption-pi-6bfe590+v9.tar.gz` (fresh UI
+bundle via `--build-ui`, official CrispASR v0.8.60 arm64, v9 model,
+SHA256SUMS verified, doctor cross-checks the VERSION manifest against the
+staged tree). Operator manual: `deploy/README.md`.
 **Scope (user-directed):** assume we start from a completely bare SD card. The plan
 covers installing the OS, drivers/dependencies, daemons, UI, and sensor stack — and
 spells out every step that **cannot** be automated as an explicit manual procedure.
