@@ -7,6 +7,12 @@ Assembles the effective per-request hotword payload from four layers (§8):
 3. the generated airport overlay (:mod:`atcaption_daemon.hotwords.overlay`)
 4. the ownship callsign, included as a hotword (B2)
 
+Dynamic GDL 90 ``0x14`` traffic callsigns are deliberately **not** a payload
+layer (§8 trie discipline, verified on KPAO/E16: injecting 20–30 dynamic
+tails regressed non-callsign tokens like runways and AWOS numbers) — the
+runtime feeds them to post-processing via ``PostProcessContext.nearby_callsigns``
+instead (:mod:`atcaption.postprocess.adsb_callsign`).
+
 **Rebuild semantics (the P1.5 core):** ``update()`` rebuilds the overlay and
 swaps the new :class:`HotwordStack` in under a single atomic reference
 assignment. In-flight ``/inference`` requests already hold their own snapshot
@@ -81,8 +87,9 @@ _CALLSIGN_RE = re.compile(r"^[A-Z0-9][A-Z0-9\- ]{0,15}$", re.IGNORECASE)
 class Location:
     """Active location for overlay generation (§8).
 
-    ``source`` is ``"gps"`` (a valid GPS HAT fix) or ``"manual"`` (the
-    airport-code centroid the user picked). The UI shows which is active.
+    ``source`` is ``"gps"`` (a valid GPS fix — GDL 90 ownship or the
+    standalone NMEA fallback) or ``"manual"`` (the airport-code centroid the
+    user picked). The UI shows which is active.
     """
 
     lat: float

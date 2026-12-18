@@ -594,7 +594,7 @@ class _CockpitSettingsSheetState extends State<_CockpitSettingsSheet> {
             const Padding(
               padding: EdgeInsets.only(top: 4, bottom: 8),
               child: Text(
-                'Read-only in P3 — interactive ALSA card picker activates on Pi hardware (P5/P6).',
+                'Interactive ALSA card picker activates on Pi hardware (P5/P6).',
                 style: TextStyle(fontSize: 12, color: CockpitTokens.textMuted),
               ),
             ),

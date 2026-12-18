@@ -202,6 +202,82 @@ def test_serial_feed_over_a_real_pty():
         os.close(slave)
 
 
+def test_serial_feed_read_raises_oserror_after_device_loss():
+    """P4.10: a dead fd must surface as OSError (not silent b""), so the
+    reader thread can tell "silence" from "device gone" and reconnect."""
+    import os
+
+    master, slave = os.openpty()
+    dev = os.ttyname(slave)
+    feed = SerialNmeaFeed(dev, baud=9600)
+    feed.open()
+    os.close(feed._fd)  # simulate the node vanishing under an open handle
+    try:
+        with pytest.raises(OSError):
+            feed.read(timeout=0.1)
+    finally:
+        feed.close()
+        os.close(master)
+        os.close(slave)
+
+
+def test_gps_source_reconnects_after_device_loss(monkeypatch):
+    """P4.10 USB hot-replug: unplug → stale status → backoff reopen (the
+    first retry may still fail while the device re-enumerates) → fixes and
+    the "active" status resume — no daemon restart."""
+    import threading
+
+    import atcaption_daemon.gps as gps_mod
+
+    monkeypatch.setattr(gps_mod, "_RECONNECT_BACKOFF_START_SEC", 0.01)
+    monkeypatch.setattr(gps_mod, "_RECONNECT_BACKOFF_MAX_SEC", 0.02)
+
+    class FlakyFeed:
+        """Open at start; one mid-stream device loss; first reopen fails."""
+
+        def __init__(self):
+            self.open_attempts = 0
+            self.reads = 0
+            self.opened = True  # as after a successful GpsSource.start()
+
+        def open(self):
+            self.open_attempts += 1
+            if self.open_attempts == 1:
+                raise GpsError("device not present yet")  # replug gap
+            self.opened = True
+
+        def read(self, timeout: float) -> bytes:
+            if not self.opened:
+                raise OSError(19, "No such device")
+            self.reads += 1
+            if self.reads == 1:
+                return (gga_line(48.1173, 11.5167) + "\r\n").encode()
+            if self.reads == 2:
+                raise OSError(19, "No such device")  # unplugged mid-stream
+            if self.reads == 3:
+                return (gga_line(47.4, 11.2) + "\r\n").encode()  # back
+            return b""
+
+        def close(self):
+            self.opened = False
+
+    feed = FlakyFeed()
+    fixes: list[GpsFix] = []
+    statuses: list[str] = []
+    gps = GpsSource(device="/dev/flaky", on_fix=fixes.append, on_status=statuses.append)
+    gps._serial_feed = feed
+    t = threading.Thread(target=gps._run_serial, daemon=True)
+    t.start()
+    try:
+        assert wait_until(lambda: len(fixes) >= 2, timeout=5.0), statuses
+    finally:
+        gps._stopping.set()
+        t.join(timeout=2.0)
+    assert feed.open_attempts == 2  # failed retry + successful reopen
+    assert "stale" in statuses and "active" in statuses
+    assert fixes[1].lat == pytest.approx(47.4, abs=1e-4)
+
+
 def test_file_feed_replays(tmp_path):
     p = tmp_path / "capture.nmea"
     p.write_text(

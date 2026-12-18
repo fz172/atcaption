@@ -26,7 +26,10 @@ in isolation; the runtime wires them in.
 
 Feeds: :class:`SerialNmeaFeed` (production — ``os.open`` + ``termios``/
 ``tty`` raw mode, pure stdlib, no pyserial per §12.4) with a silence
-watchdog, plus :class:`ListNmeaFeed` / :class:`FileNmeaFeed` for the
+watchdog **and USB hot-replug resilience (P4.10):** a read error means the
+device node vanished (unplug); the reader thread flags the feed stale and
+reopens with exponential backoff until the GPS reappears — no daemon
+restart needed. Plus :class:`ListNmeaFeed` / :class:`FileNmeaFeed` for the
 simulated-fix tests and dev replays (pump-driven, no threads).
 
 Pure stdlib (``os``, ``termios``, ``tty``, ``select``, ``math``,
@@ -81,6 +84,11 @@ GPS_STALE_SEC = 10.0
 
 #: Cap for unterminated NMEA line buffering (protects against misconfigured baud).
 _MAX_NMEA_BUF_BYTES = 4096
+
+#: USB GPS reconnect backoff (P4.10): first retry delay, doubling cap. The
+#: wait runs on the stop event, so ``close()`` always interrupts it.
+_RECONNECT_BACKOFF_START_SEC = 0.5
+_RECONNECT_BACKOFF_MAX_SEC = 8.0
 
 GGA = "GGA"
 RMC = "RMC"
@@ -395,16 +403,18 @@ class SerialNmeaFeed:
             raise GpsError(f"cannot configure {self.device!r} @ {self.baud}: {exc}") from exc
 
     def read(self, timeout: float) -> bytes:
-        """Up to 4 KiB, blocking at most ``timeout`` s (b"" on silence)."""
+        """Up to 4 KiB, blocking at most ``timeout`` s (b"" on silence).
+
+        Raises :class:`OSError` when the device node goes away (USB unplug):
+        the owning :class:`GpsSource` reader thread turns that into a stale
+        flag + backoff reconnect (P4.10) instead of spinning on a dead fd.
+        """
         if self._fd is None:
             return b""
-        try:
-            ready, _, _ = select.select([self._fd], [], [], timeout)
-            if not ready:
-                return b""
-            return os.read(self._fd, 4096)
-        except OSError:
+        ready, _, _ = select.select([self._fd], [], [], timeout)
+        if not ready:
             return b""
+        return os.read(self._fd, 4096)
 
     def close(self) -> None:
         fd, self._fd = self._fd, None
@@ -548,8 +558,43 @@ class GpsSource:
         assert feed is not None
         buf = b""
         last_line = time.monotonic()
+        backoff = _RECONNECT_BACKOFF_START_SEC
         while not self._stopping.is_set():
-            chunk = feed.read(timeout=0.5)
+            try:
+                chunk = feed.read(timeout=0.5)
+            except OSError as exc:
+                # Device node vanished (USB GPS unplugged, P4.10): flag stale
+                # and reopen with exponential backoff until it reappears or
+                # we're stopped. ``_stopping.wait`` makes close() interrupt.
+                feed.close()
+                with self._lock:
+                    became_stale = not self._stale
+                    self._stale = True
+                if became_stale:
+                    self._status("stale")
+                self._log.warning(
+                    "GPS device %s lost (%s); reconnecting in %.1fs",
+                    self.device,
+                    exc,
+                    backoff,
+                )
+                while not self._stopping.is_set():
+                    if self._stopping.wait(backoff):
+                        return
+                    backoff = min(backoff * 2, _RECONNECT_BACKOFF_MAX_SEC)
+                    try:
+                        feed.open()
+                    except GpsError:
+                        continue  # still gone — back off and retry
+                    break
+                else:
+                    return  # stopped while the device was still gone
+                self._log.info("GPS device %s reopened", self.device)
+                self._status("opened")
+                backoff = _RECONNECT_BACKOFF_START_SEC
+                last_line = time.monotonic()
+                buf = b""
+                continue
             if chunk:
                 last_line = time.monotonic()
                 with self._lock:

@@ -10,11 +10,11 @@ Examples::
 
     # production on the Pi: ALSA capture (device from settings, or explicit)
     atcaption-daemon --source alsa
-    atcaption-daemon --source alsa:plughw:2,0 --gps-device /dev/serial0
+    atcaption-daemon --source alsa:plughw:2,0 --gps-device /dev/ttyACM0
 
     # dev on macOS: replay a WAV at 1× with the real model server
     uv run --project frontend/daemon atcaption-daemon \\
-        --source file:releases/atc_lora_dataset_v7/test/<clip>.wav --pacing 1.0
+        --source file:releases/atc_lora_dataset_v9/test/<clip>.wav --pacing 1.0
 
 ``--dry-run`` keeps the P0 planning report; ``--version`` prints the version.
 """
@@ -92,7 +92,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--gps-device",
         default=None,
-        help="GPS UART for NMEA fixes, e.g. /dev/serial0 (overrides settings.gps_device; §8)",
+        help="GPS serial device for NMEA fixes, e.g. /dev/ttyACM0 (overrides settings.gps_device; §8)",
     )
     p.add_argument(
         "--gdl90-addr",

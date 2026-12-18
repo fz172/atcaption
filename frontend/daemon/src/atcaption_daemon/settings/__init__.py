@@ -71,8 +71,9 @@ class Settings:
     logging_enabled: bool = DEFAULT_LOGGING_ENABLED
     audio_device: str | None = None
     font_size: int = DEFAULT_FONT_SIZE
-    #: GPS HAT UART (e.g. ``/dev/serial0``); None = no GPS hardware (Q3 —
-    #: the no-GPS path must work fully unchanged).
+    #: Standalone NMEA GPS serial device (e.g. the Stratux USB GPS
+    #: ``/dev/ttyACM0``); None = no GPS hardware (Q3 — the no-GPS path must
+    #: work fully unchanged; GDL 90 ownship is the primary GPS path, §8).
     gps_device: str | None = None
     gps_baud: int = 9600
     #: §9 diagnostic-log root; None → platform default (/var/lib/atcaption/logs).

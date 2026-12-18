@@ -7,8 +7,8 @@ Talks to the supervised ``crispasr --server`` child over HTTP:
   change whenever location/radius/callsign change, §5), ``beam_size=1``
   **always explicit** (hotword biasing is ignored under beam search, §6.1),
   ``language=en``.
-* Response (verified live against v0.8.58 + v7 model):
-  ``{"backend": "cohere_v2", "duration": <audio sec>, "segments":
+* Response (verified live against the CrispASR 0.8.x server + the release
+  model): ``{"backend": "cohere_v2", "duration": <audio sec>, "segments":
   [{"t0": ms, "t1": ms, "text": …, "tokens": […]}], "text": <full>}``.
 
 This backend **replaces** the per-clip CLI path inside the daemon: the model
