@@ -179,6 +179,15 @@ class MockBackend implements AtcaptionBackend {
       // header annunciators demo their OK state (no daemon → no real feed).
       gdl90Available: true,
       gdl90TrafficCount: 4,
+      hotwords: HotwordSnapshot(
+        version: 2,
+        boost: 2.0,
+        overlayId: 'mock0verl0ad',
+        staticAtc: <String>['roger', 'wilco', 'maintain two seven zero'],
+        staticAirlines: <String>['Cessna 172', 'Boeing 737'],
+        overlay: <String>['Palo Alto Airport', 'San Carlos Airport'],
+        callsign: _callsign.isEmpty ? null : _callsign,
+      ),
     );
   }
 

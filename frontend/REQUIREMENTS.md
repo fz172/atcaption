@@ -200,6 +200,10 @@ the earlier standalone "diagnostics corner" placement; amends **B9**):
      diagnostic recording status (`ON`/`OFF`), and transcript buffer count (`N / 200`).
    - *Event Log:* Recent `diagnostics` events (newest first, color-coded `info` / `warn` /
      `error`).
+   - *Hotwords:* effective stack snapshot (§8) split **dynamic** (airport overlay
+     around the active location + ownship callsign, expanded by default) vs
+     **static** (the two config-file layers behind a SHOW/HIDE toggle), with
+     stack version / boost / overlay id.
 
 Daemon disconnects and `status: error` still surface immediately on the main cockpit
 screen via a transient recovery banner with a one-tap shortcut straight to **Settings →

@@ -128,6 +128,10 @@ class HotwordStack:
     active_runways: tuple[str, ...] = ()
     active_frequencies: tuple[str, ...] = ()
     active_taxiways: tuple[str, ...] = ()
+    #: Static file layers as loaded (diagnostics: the Diagnostics tab shows
+    #: the effective stack split static vs. dynamic; §8 layers 1+2).
+    static_atc: tuple[str, ...] = ()
+    static_airlines: tuple[str, ...] = ()
 
     def __bool__(self) -> bool:
         return bool(self.hotwords)
@@ -402,6 +406,8 @@ class HotwordStackManager:
             active_runways=active_runways,
             active_frequencies=active_frequencies,
             active_taxiways=active_taxiways,
+            static_atc=tuple(self._atc),
+            static_airlines=tuple(self._airlines),
         )
 
     def _lookup_runways(self, ident: str) -> tuple[str, ...]:

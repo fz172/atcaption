@@ -299,3 +299,20 @@ def test_stack_loads_from_explicit_config_dir_outside_repo(tmp_path, monkeypatch
     assert s.active_taxiways == ("A", "B", "Y1", "Y2", "Z")
     assert "roger wilco" in s.hotwords
     assert "Cessna 182" in s.hotwords
+
+
+def test_stack_carries_static_layers_for_diagnostics(env):
+    """The snapshot exposes the two static file layers so the Diagnostics tab
+    can show what is loaded (static) vs. what location/callsign drive
+    (dynamic: overlay_airports + callsign)."""
+    make, _ = env
+    mgr = make()
+    stack = mgr.current()
+    assert stack.static_atc == ("roger", "wilco^3.0", "maintain two seven zero")
+    assert stack.static_airlines == ("Cessna 172", "Boeing 737")
+
+    # Rebuilds move only the dynamic layers; statics ride along unchanged.
+    rebuilt = mgr.update(callsign="N532SL")
+    assert rebuilt.static_atc == stack.static_atc
+    assert rebuilt.static_airlines == stack.static_airlines
+    assert rebuilt.callsign == "N532SL"

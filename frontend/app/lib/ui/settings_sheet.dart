@@ -632,6 +632,11 @@ class _CockpitSettingsSheetState extends State<_CockpitSettingsSheet> {
         ),
         const SizedBox(height: 12),
         _SectionCard(
+          title: 'HOTWORDS',
+          children: [_HotwordsBody(controller: c)],
+        ),
+        const SizedBox(height: 12),
+        _SectionCard(
           title: 'RECENT DIAGNOSTICS EVENTS',
           children: [
             if (c.diagnostics.isEmpty)
@@ -966,6 +971,156 @@ class _DiagLevelBadge extends StatelessWidget {
           color: color,
         ),
       ),
+    );
+  }
+}
+
+/// Diagnostics body for the effective hotword stack (§8). The dynamic layers
+/// (airport overlay + ownship callsign) render expanded — they are short and
+/// explain *why* the ASR hears what it hears right now; the static file layers
+/// (~200 phrases across two config files) collapse behind a SHOW/HIDE toggle.
+class _HotwordsBody extends StatefulWidget {
+  const _HotwordsBody({required this.controller});
+
+  final CockpitController controller;
+
+  @override
+  State<_HotwordsBody> createState() => _HotwordsBodyState();
+}
+
+class _HotwordsBodyState extends State<_HotwordsBody> {
+  bool _showStatic = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    final hw = c.hotwords;
+    if (hw == null) {
+      return const Text(
+        'Hotword stack snapshot pending — awaiting daemon state.',
+        style: TextStyle(fontSize: 13, color: CockpitTokens.textMuted),
+      );
+    }
+    final s = c.settings;
+    final around = s.locationIdent != null
+        ? s.locationIdent!
+        : (s.locationSource == 'gps' ? 'live GPS fix' : 'no location');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Stack v${hw.version ?? '?'} · boost ${hw.boost?.toStringAsFixed(1) ?? '?'} · overlay ${hw.overlayId ?? '—'}',
+          style: const TextStyle(fontSize: 12, color: CockpitTokens.textMuted),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          'DYNAMIC — ${hw.dynamicCount} phrases in use',
+          style: const TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: CockpitTokens.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          'Airport overlay around $around · ${s.radiusNm.round()} NM'
+          '${hw.callsign == null ? '' : ' · ownship ${hw.callsign}'}',
+          style: const TextStyle(fontSize: 12, color: CockpitTokens.textMuted),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          key: const Key('hotwords_dynamic_chips'),
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            ...hw.overlay.map((p) => _HotwordChip(phrase: p)),
+            if (hw.callsign != null)
+              _HotwordChip(
+                phrase: hw.callsign!,
+                color: CockpitTokens.primaryAccent,
+                border: CockpitTokens.primaryAccent,
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'STATIC — ${hw.staticCount} phrases loaded',
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: CockpitTokens.textPrimary,
+                ),
+              ),
+            ),
+            TextButton(
+              key: const Key('hotwords_static_toggle'),
+              onPressed: () => setState(() => _showStatic = !_showStatic),
+              style: TextButton.styleFrom(
+                foregroundColor: CockpitTokens.primaryAccent,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                minimumSize: const Size(0, CockpitTokens.minTouchTarget),
+              ),
+              child: Text(_showStatic ? 'HIDE' : 'SHOW'),
+            ),
+          ],
+        ),
+        if (_showStatic) ...[
+          const SizedBox(height: 6),
+          Text(
+            'ATC phraseology (${hw.staticAtc.length})',
+            style: const TextStyle(fontSize: 12, color: CockpitTokens.textMuted),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            key: const Key('hotwords_static_atc_chips'),
+            spacing: 6,
+            runSpacing: 6,
+            children: hw.staticAtc.map((p) => _HotwordChip(phrase: p)).toList(),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Aircraft & airlines (${hw.staticAirlines.length})',
+            style: const TextStyle(fontSize: 12, color: CockpitTokens.textMuted),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            key: const Key('hotwords_static_airlines_chips'),
+            spacing: 6,
+            runSpacing: 6,
+            children:
+                hw.staticAirlines.map((p) => _HotwordChip(phrase: p)).toList(),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// One hotword phrase chip (Diagnostics list item).
+class _HotwordChip extends StatelessWidget {
+  const _HotwordChip({
+    required this.phrase,
+    this.color = CockpitTokens.textPrimary,
+    this.border = CockpitTokens.border,
+  });
+
+  final String phrase;
+  final Color color;
+  final Color border;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: CockpitTokens.controlBg,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: border),
+      ),
+      child: Text(phrase, style: TextStyle(fontSize: 12, color: color)),
     );
   }
 }

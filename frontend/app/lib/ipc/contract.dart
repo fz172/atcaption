@@ -174,6 +174,97 @@ class Diagnostics implements Event {
 /// Snapshot for UI (re)connect: settings + recent message buffer (§10).
 ///
 /// `messages` entries are shaped like `transcript.final` payloads.
+/// The effective hotword stack snapshot carried on `state` (§8) — what the
+/// Diagnostics tab renders, split into the two static config-file layers
+/// (layers 1+2) and the location/user-driven dynamic layers (layer 3 airport
+/// overlay + layer 4 ownship callsign).
+class HotwordSnapshot {
+  const HotwordSnapshot({
+    this.version,
+    this.boost,
+    this.overlayId,
+    this.staticAtc = const <String>[],
+    this.staticAirlines = const <String>[],
+    this.overlay = const <String>[],
+    this.callsign,
+  });
+
+  final int? version;
+  final double? boost;
+  final String? overlayId;
+  final List<String> staticAtc;
+  final List<String> staticAirlines;
+  final List<String> overlay;
+  final String? callsign;
+
+  int get staticCount => staticAtc.length + staticAirlines.length;
+  int get dynamicCount => overlay.length + (callsign == null ? 0 : 1);
+
+  Map<String, dynamic> toJson() {
+    final fields = <String, dynamic>{
+      'version': version,
+      'boost': boost,
+      'overlay_id': overlayId,
+      'static_atc': staticAtc,
+      'static_airlines': staticAirlines,
+      'overlay': overlay,
+      'callsign': callsign,
+    };
+    fields.removeWhere((k, v) => v == null); // null-omission convention
+    return fields;
+  }
+}
+
+/// Parses the optional `state.hotwords` payload into a [HotwordSnapshot];
+/// throws [ContractError] on a malformed shape (mirrors the daemon validator).
+HotwordSnapshot? _decodeHotwords(dynamic raw) {
+  if (raw == null) return null;
+  if (raw is! Map) {
+    throw ContractError('state.hotwords must be an object');
+  }
+  final m = Map<String, dynamic>.from(raw);
+
+  List<String> phrases(String key) {
+    final v = m[key];
+    if (v == null) return const <String>[];
+    if (v is! List) {
+      throw ContractError('state.hotwords.$key must be an array');
+    }
+    for (final item in v) {
+      if (item is! String) {
+        throw ContractError('state.hotwords.$key entries must be strings');
+      }
+    }
+    return List<String>.from(v);
+  }
+
+  final version = m['version'];
+  if (version != null && version is! int) {
+    throw ContractError('state.hotwords.version must be an int');
+  }
+  final boost = m['boost'];
+  if (boost != null && boost is! num) {
+    throw ContractError('state.hotwords.boost must be a number');
+  }
+  final overlayId = m['overlay_id'];
+  if (overlayId != null && overlayId is! String) {
+    throw ContractError('state.hotwords.overlay_id must be a string');
+  }
+  final callsign = m['callsign'];
+  if (callsign != null && callsign is! String) {
+    throw ContractError('state.hotwords.callsign must be a string');
+  }
+  return HotwordSnapshot(
+    version: version as int?,
+    boost: (boost as num?)?.toDouble(),
+    overlayId: overlayId as String?,
+    staticAtc: phrases('static_atc'),
+    staticAirlines: phrases('static_airlines'),
+    overlay: phrases('overlay'),
+    callsign: callsign as String?,
+  );
+}
+
 class StateSnapshot implements Event {
   StateSnapshot({
     required this.rx,
@@ -185,6 +276,7 @@ class StateSnapshot implements Event {
     this.queueDropped,
     this.gdl90Available,
     this.gdl90TrafficCount,
+    this.hotwords,
   });
 
   @override
@@ -198,6 +290,7 @@ class StateSnapshot implements Event {
   final int? queueDropped;
   final bool? gdl90Available;
   final int? gdl90TrafficCount;
+  final HotwordSnapshot? hotwords;
 
   @override
   Map<String, dynamic> toJson() => _envelope(type, {
@@ -210,6 +303,7 @@ class StateSnapshot implements Event {
         'queue_dropped': queueDropped,
         'gdl90_available': gdl90Available,
         'gdl90_traffic_count': gdl90TrafficCount,
+        'hotwords': hotwords?.toJson(),
       });
 }
 
@@ -429,6 +523,7 @@ Event _decodeEvent(String t, Map<String, dynamic> d) {
         queueDropped: q.$3,
         gdl90Available: gdlAvail,
         gdl90TrafficCount: gdlTraffic,
+        hotwords: _decodeHotwords(d['hotwords']),
       );
     case 'ack':
       final cmd = _str(d, 'cmd', nonempty: true);

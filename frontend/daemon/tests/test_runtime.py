@@ -36,6 +36,8 @@ from atcaption_daemon.ipc.contract import (
     Status,
     TranscriptFinal,
     TranscriptPartial,
+    decode_line,
+    encode_frame,
 )
 from atcaption_daemon.ipc.server import IpcServer
 from atcaption_daemon.runtime import DaemonRuntime
@@ -315,6 +317,26 @@ def test_ownship_flag_from_callsign(tmp_path, stacks):
     assert isinstance(ack, Ack) and ack.ok
     final = run_utterance(rt, source, tr, events)
     assert final.is_ownship is True
+
+
+def test_state_snapshot_exposes_hotword_stack(tmp_path, stacks):
+    """§8: get_state carries the effective stack split static vs dynamic."""
+    source = ScriptedSource(ONE_UTTERANCE)
+    tr = FakeTranscriber()
+    rt, _, _ = make_runtime(tmp_path, source, tr, stacks)
+    ack = rt.handle_command(None, SetCallsign(tail="N532SL"))
+    assert isinstance(ack, Ack) and ack.ok
+
+    state = rt.build_state()
+    hw = state.hotwords
+    assert hw is not None
+    assert hw["static_atc"] and hw["static_airlines"]  # layers 1+2 (files)
+    assert isinstance(hw["overlay"], list)  # layer 3 (location-driven)
+    assert hw["callsign"] == "N532SL"  # layer 4 (user-driven)
+    assert hw["boost"] == pytest.approx(2.0)
+    assert isinstance(hw["version"], int)
+    # The diagnostics map must survive a contract round-trip unchanged.
+    assert decode_line(encode_frame(state)).hotwords == hw
 
 
 def test_message_buffer_keeps_last_n_oldest_first(tmp_path, stacks):

@@ -149,6 +149,50 @@ def _list_of_dicts(d: dict[str, Any], name: str) -> list[dict[str, Any]]:
     return v
 
 
+def _string_list_or_null(d: dict[str, Any], name: str) -> list[str] | None:
+    """Optional array of strings: missing key and explicit null both mean None."""
+    if name not in d or d[name] is None:
+        return None
+    v = d[name]
+    if not isinstance(v, list):
+        raise ContractError(f"field '{name}' must be an array, got {type(v).__name__}")
+    for i, item in enumerate(v):
+        if not isinstance(item, str):
+            raise ContractError(f"field '{name}[{i}]' must be a string, got {type(item).__name__}")
+    return v
+
+
+def _str_or_null(d: dict[str, Any], name: str) -> str | None:
+    """Optional string: missing key and explicit null both mean None."""
+    if name not in d or d[name] is None:
+        return None
+    return _str(d, name)
+
+
+def _hotwords_or_null(d: dict[str, Any], where: str) -> dict[str, Any] | None:
+    """Validate the optional ``state.hotwords`` diagnostics payload (§8).
+
+    Shape: ``{version, boost, overlay_id, static_atc, static_airlines,
+    overlay, callsign}`` — every key optional; the three phrase lists are
+    string arrays, ``version`` an int, ``boost`` a finite number,
+    ``overlay_id``/``callsign`` strings. Unknown keys are tolerated (the
+    module is strict on known fields, lenient on extras).
+    """
+    if "hotwords" not in d or d["hotwords"] is None:
+        return None
+    hw = d["hotwords"]
+    if not isinstance(hw, dict):
+        raise ContractError(f"{where}.hotwords must be an object, got {type(hw).__name__}")
+    for name in ("static_atc", "static_airlines", "overlay"):
+        _string_list_or_null(hw, name)
+    _int_or_null(hw, "version")
+    if "boost" in hw and hw["boost"] is not None:
+        _float(hw, "boost")
+    _str_or_null(hw, "overlay_id")
+    _str_or_null(hw, "callsign")
+    return hw
+
+
 # --------------------------------------------------------------------------
 # frames
 # --------------------------------------------------------------------------
@@ -251,6 +295,10 @@ class State(Event):
     queue_dropped: int | None = None
     gdl90_available: bool | None = None
     gdl90_traffic_count: int | None = None
+    #: Effective hotword stack snapshot for the Diagnostics tab (§8):
+    #: ``{version, boost, overlay_id, static_atc, static_airlines, overlay,
+    #: callsign}`` — validated by :func:`_hotwords_or_null`.
+    hotwords: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -414,6 +462,7 @@ def _decode_event(t: str, d: dict[str, Any]) -> Event:
             queue_dropped=qdr,
             gdl90_available=gdl90_available,
             gdl90_traffic_count=gdl90_traffic_count,
+            hotwords=_hotwords_or_null(d, "state"),
         )
     if t == "ack":
         cmd = _str(d, "cmd", nonempty=True)

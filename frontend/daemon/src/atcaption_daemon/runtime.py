@@ -634,6 +634,7 @@ class DaemonRuntime:
         with self._gdl90_lock:
             gdl90_avail = self._gdl90_available
         traffic_count = self._current_gdl90_traffic_count() if gdl90_avail else 0
+        stack = self._stacks.current()
         return State(
             rx=rx,
             version=self._version,
@@ -644,6 +645,15 @@ class DaemonRuntime:
             queue_dropped=dropped,
             gdl90_available=gdl90_avail,
             gdl90_traffic_count=traffic_count,
+            hotwords={
+                "version": stack.version,
+                "boost": stack.boost,
+                "overlay_id": stack.overlay_id,
+                "static_atc": list(stack.static_atc),
+                "static_airlines": list(stack.static_airlines),
+                "overlay": list(stack.overlay_airports),
+                "callsign": stack.callsign,
+            },
         )
 
     def _broadcast_state_snapshot(self) -> None:

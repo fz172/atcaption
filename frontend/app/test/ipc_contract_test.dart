@@ -295,5 +295,45 @@ void main() {
         expect(() => decodeFrame(jsonEncode(bad)), throwsA(isA<ContractError>()));
       }
     });
+
+    test('state hotwords roundtrip and validation', () {
+      final decoded = decodeFrame(encodeFrame(StateSnapshot(
+        rx: 'listening',
+        version: 'v',
+        hotwords: const HotwordSnapshot(
+          version: 2,
+          boost: 2.0,
+          overlayId: 'ab12cd34ef56',
+          staticAtc: <String>['roger'],
+          staticAirlines: <String>['Cessna 172'],
+          overlay: <String>['Palo Alto Airport'],
+          callsign: 'N532SL',
+        ),
+      ))) as StateSnapshot;
+      final hw = decoded.hotwords!;
+      expect(hw.version, 2);
+      expect(hw.boost, 2.0);
+      expect(hw.overlayId, 'ab12cd34ef56');
+      expect(hw.staticAtc, <String>['roger']);
+      expect(hw.staticAirlines, <String>['Cessna 172']);
+      expect(hw.overlay, <String>['Palo Alto Airport']);
+      expect(hw.callsign, 'N532SL');
+      expect(hw.staticCount, 2);
+      expect(hw.dynamicCount, 2);
+      // The key is optional: absent decodes to null.
+      final without = decodeFrame(encodeFrame(StateSnapshot(rx: 'listening', version: 'v')))
+          as StateSnapshot;
+      expect(without.hotwords, isNull);
+
+      for (final bad in <Map<String, dynamic>>[
+        {'v': contractVersion, 'type': 'state', 'rx': 'listening', 'version': 'v', 'settings': {}, 'messages': [], 'hotwords': 'x'},
+        {'v': contractVersion, 'type': 'state', 'rx': 'listening', 'version': 'v', 'settings': {}, 'messages': [], 'hotwords': {'static_atc': 'roger'}},
+        {'v': contractVersion, 'type': 'state', 'rx': 'listening', 'version': 'v', 'settings': {}, 'messages': [], 'hotwords': {'overlay': [1]}},
+        {'v': contractVersion, 'type': 'state', 'rx': 'listening', 'version': 'v', 'settings': {}, 'messages': [], 'hotwords': {'version': '2'}},
+        {'v': contractVersion, 'type': 'state', 'rx': 'listening', 'version': 'v', 'settings': {}, 'messages': [], 'hotwords': {'callsign': 7}},
+      ]) {
+        expect(() => decodeFrame(jsonEncode(bad)), throwsA(isA<ContractError>()));
+      }
+    });
   });
 }

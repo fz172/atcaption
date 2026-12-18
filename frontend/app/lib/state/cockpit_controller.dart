@@ -253,6 +253,7 @@ class CockpitController extends ChangeNotifier {
   int _queueDropped = 0;
   bool _hasQueueTelemetry = false;
   bool _gdl90Available = false;
+  HotwordSnapshot? _hotwords;
   int _gdl90TrafficCount = 0;
   int _warningSeq = 0;
   final List<TranscriptItem> _messages = <TranscriptItem>[];
@@ -279,6 +280,10 @@ class CockpitController extends ChangeNotifier {
   bool get isBufferFull => _queueCapacity > 0 && _queueDepth >= _queueCapacity;
   bool get gdl90Available => _gdl90Available;
   int get gdl90TrafficCount => _gdl90TrafficCount;
+
+  /// Effective hotword stack snapshot (§8) from the latest State; last-known
+  /// value while the daemon link is down (same retention as settings).
+  HotwordSnapshot? get hotwords => _hotwords;
 
   // -- subsystem status (header annunciators + Diagnostics copy) ------------
 
@@ -571,6 +576,9 @@ class CockpitController extends ChangeNotifier {
     }
     if (snap.gdl90TrafficCount != null && snap.gdl90TrafficCount! >= 0) {
       _gdl90TrafficCount = snap.gdl90TrafficCount!;
+    }
+    if (snap.hotwords != null) {
+      _hotwords = snap.hotwords;
     }
   }
 

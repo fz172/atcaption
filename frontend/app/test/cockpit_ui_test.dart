@@ -8,6 +8,17 @@ import 'package:atcaption_ui/ipc/contract.dart';
 import 'package:atcaption_ui/main.dart';
 import 'package:atcaption_ui/theme/tokens.dart';
 
+/// Fixture hotword stack for UI tests (§8 layers 1–4, small but realistic).
+const HotwordSnapshot testHotwords = HotwordSnapshot(
+  version: 2,
+  boost: 2.0,
+  overlayId: 'test0verl0ad',
+  staticAtc: <String>['roger', 'wilco'],
+  staticAirlines: <String>['Cessna 172'],
+  overlay: <String>['Palo Alto Airport'],
+  callsign: 'N532SL',
+);
+
 class FakeBackend implements AtcaptionBackend {
   FakeBackend({
     this.initialMessages = const [],
@@ -75,6 +86,7 @@ class FakeBackend implements AtcaptionBackend {
         version: version,
         settings: Map<String, dynamic>.from(settingsState),
         messages: List<Map<String, dynamic>>.from(messages),
+        hotwords: testHotwords,
       ),
     );
   }
@@ -91,6 +103,7 @@ class FakeBackend implements AtcaptionBackend {
             version: version,
             settings: Map<String, dynamic>.from(settingsState),
             messages: List<Map<String, dynamic>>.from(messages),
+            hotwords: testHotwords,
           ),
         );
       case Pause():
@@ -585,6 +598,68 @@ void main() {
 
       expect(find.text('GPS UNAVAILABLE'), findsOneWidget);
       expect(find.byKey(const Key('location_setting_row')), findsOneWidget);
+    });
+
+    testWidgets('Diagnostics lists the hotword stack split static vs dynamic',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final backend = FakeBackend(
+        initialSettings: {
+          'location': 'KPAO',
+          'location_source': 'gps',
+          'gps_available': true,
+          'gps_lat': 37.4619,
+          'gps_lon': -122.1062,
+        },
+      );
+      await tester.pumpWidget(ATCaptionApp(backend: backend));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('settings_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('tab_diagnostics')));
+      await tester.pumpAndSettle();
+
+      // Stack identity line + dynamic group expanded by default.
+      expect(find.textContaining('Stack v2'), findsOneWidget);
+      expect(find.text('DYNAMIC — 2 phrases in use'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('hotwords_dynamic_chips')),
+          matching: find.text('Palo Alto Airport'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('hotwords_dynamic_chips')),
+          matching: find.text('N532SL'),
+        ),
+        findsOneWidget,
+        reason: 'ownship callsign rides the dynamic group',
+      );
+
+      // Static group collapsed by default; SHOW reveals both file layers.
+      expect(find.text('STATIC — 3 phrases loaded'), findsOneWidget);
+      expect(find.text('roger'), findsNothing);
+      final toggle = find.byKey(const Key('hotwords_static_toggle'));
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(find.text('ATC phraseology (2)'), findsOneWidget);
+      expect(find.text('Aircraft & airlines (1)'), findsOneWidget);
+      expect(find.text('roger'), findsOneWidget);
+      expect(find.text('Cessna 172'), findsOneWidget);
+      // HIDE collapses again.
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(find.text('roger'), findsNothing);
     });
 
     testWidgets('live State push updates GDL 90 Diagnostics and GPS availability while Settings is open',

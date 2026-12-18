@@ -290,3 +290,40 @@ def test_state_gdl90_fields_roundtrip_and_validate():
     ):
         with pytest.raises(ContractError):
             decode_line(json.dumps(bad))
+
+
+def test_state_hotwords_optional_and_validated():
+    """§8 Diagnostics: state.hotwords carries the live stack snapshot."""
+    base = {
+        "v": 1,
+        "type": "state",
+        "rx": "listening",
+        "version": "v",
+        "settings": {},
+        "messages": [],
+    }
+    hw = {
+        "version": 2,
+        "boost": 2.0,
+        "overlay_id": "ab12cd34ef56",
+        "static_atc": ["roger"],
+        "static_airlines": ["Cessna 172"],
+        "overlay": ["Palo Alto Airport"],
+        "callsign": "N532SL",
+    }
+    ev = decode_line(json.dumps({**base, "hotwords": hw}))
+    assert isinstance(ev, State)
+    assert ev.hotwords == hw
+    # The key is optional: absent and explicit null both decode to None.
+    assert decode_line(json.dumps(base)).hotwords is None
+    assert decode_line(json.dumps({**base, "hotwords": None})).hotwords is None
+
+    for bad in (
+        {"static_atc": "roger"},          # not an array
+        {"overlay": ["a", 3]},            # non-string entry
+        {"version": "2"},                 # not an int
+        {"boost": "high"},                # not a number
+        {"callsign": 7},                  # not a string
+    ):
+        with pytest.raises(ContractError):
+            decode_line(json.dumps({**base, "hotwords": bad}))
