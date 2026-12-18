@@ -10,6 +10,7 @@ import '../theme/tokens.dart';
 import 'atcaption_logo.dart';
 import 'message_card.dart';
 import 'settings_sheet.dart';
+import 'status_indicators.dart';
 
 class CockpitScreen extends StatefulWidget {
   const CockpitScreen({super.key, required this.controller});
@@ -348,6 +349,15 @@ class _CockpitScreenState extends State<CockpitScreen> {
             ),
           ),
           SizedBox(width: isCompact ? 8 : 12),
+          // Subsystem annunciators: audio (mic) + radio feed (tower) —
+          // green = working, red slash = down/unverified; tap → Diagnostics.
+          StatusIndicators(
+            key: const Key('status_indicators'),
+            controller: c,
+            compact: isCompact,
+            onTap: () => _openSettings(initialTab: SettingsTab.diagnostics),
+          ),
+          SizedBox(width: isCompact ? 4 : 8),
           ConstrainedBox(
             constraints: const BoxConstraints(
               minWidth: CockpitTokens.minTouchTarget,

@@ -173,8 +173,10 @@ class MockBackend implements AtcaptionBackend {
         'font_size_pt': _fontSizePt,
       },
       messages: List<Map<String, dynamic>>.from(_messages),
-      gdl90Available: false,
-      gdl90TrafficCount: 0,
+      // Healthy demo state: the standalone mock shows a live radio feed so the
+      // header annunciators demo their OK state (no daemon → no real feed).
+      gdl90Available: true,
+      gdl90TrafficCount: 4,
     );
   }
 

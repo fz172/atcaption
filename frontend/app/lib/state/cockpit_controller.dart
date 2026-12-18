@@ -12,6 +12,14 @@ import '../theme/tokens.dart';
 import '../ui/transcript_highlighter.dart';
 import 'squelch_scale.dart';
 
+/// Health of a monitored subsystem, derived from live daemon state.
+///
+/// [unknown] means "cannot verify right now" (daemon link down/connecting,
+/// or no state received yet). The cockpit treats unverified as not-working
+/// (fail-visible); the exact reason lives in the Settings → Diagnostics copy
+/// ([CockpitController.audioStatusText] / [CockpitController.radioStatusText]).
+enum SubsystemStatus { ok, down, unknown }
+
 class AppSettings {
   const AppSettings({
     this.locationIdent,
@@ -271,6 +279,48 @@ class CockpitController extends ChangeNotifier {
   bool get isBufferFull => _queueCapacity > 0 && _queueDepth >= _queueCapacity;
   bool get gdl90Available => _gdl90Available;
   int get gdl90TrafficCount => _gdl90TrafficCount;
+
+  // -- subsystem status (header annunciators + Diagnostics copy) ------------
+
+  /// Audio capture/transcription chain health.
+  ///
+  /// The daemon surfaces capture failures (ALSA device missing/busy/dead,
+  /// stream errors) and STT failures as `rx: 'error'` with a detail string —
+  /// that is the authoritative "audio not working" signal. Paused is a
+  /// deliberate user state, not an audio fault, so it stays [ok].
+  SubsystemStatus get audioStatus {
+    if (!isConnected) return SubsystemStatus.unknown;
+    return hasRxError ? SubsystemStatus.down : SubsystemStatus.ok;
+  }
+
+  /// Radio feed (GDL 90 / Stratux) health — the daemon's own feed monitor
+  /// (first packet received, then stale after `gdl90_stale_sec` of silence).
+  SubsystemStatus get radioStatus {
+    if (!isConnected) return SubsystemStatus.unknown;
+    return _gdl90Available ? SubsystemStatus.ok : SubsystemStatus.down;
+  }
+
+  String get audioStatusText {
+    switch (audioStatus) {
+      case SubsystemStatus.ok:
+        return 'OK';
+      case SubsystemStatus.down:
+        return rxDetail.isNotEmpty ? 'ERROR — $rxDetail' : 'ERROR';
+      case SubsystemStatus.unknown:
+        return 'UNKNOWN — no daemon link';
+    }
+  }
+
+  String get radioStatusText {
+    switch (radioStatus) {
+      case SubsystemStatus.ok:
+        return 'ONLINE ($gdl90TrafficCount nearby)';
+      case SubsystemStatus.down:
+        return 'NO SIGNAL';
+      case SubsystemStatus.unknown:
+        return 'UNKNOWN — no daemon link';
+    }
+  }
   List<TranscriptItem> get messages => List<TranscriptItem>.unmodifiable(_messages);
   List<DiagnosticEntry> get diagnostics => List<DiagnosticEntry>.unmodifiable(_diagnostics);
 

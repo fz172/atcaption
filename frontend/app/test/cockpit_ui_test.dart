@@ -628,10 +628,10 @@ void main() {
       await tester.tap(find.byKey(const Key('tab_diagnostics')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('diag_gdl90_status')), findsOneWidget);
-      expect(find.text('OK (3 nearby)'), findsOneWidget);
+      expect(find.text('ONLINE (3 nearby)'), findsOneWidget);
 
-      // Simulate GDL 90 UDP silence → live pushed State flips Diagnostics to OFFLINE
-      // and Cockpit GPS status to GPS UNAVAILABLE + Manual Airport Code.
+      // Simulate GDL 90 UDP silence → live pushed State flips Diagnostics to
+      // NO SIGNAL and Cockpit GPS status to GPS UNAVAILABLE + Manual Airport Code.
       backend.settingsState['gps_available'] = false;
       backend.settingsState['location_source'] = 'manual';
       backend.settingsState.remove('gps_lat');
@@ -647,7 +647,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('OFFLINE'), findsOneWidget);
+      expect(find.text('NO SIGNAL'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('tab_cockpit')));
       await tester.pumpAndSettle();

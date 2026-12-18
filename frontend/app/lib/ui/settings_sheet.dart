@@ -548,6 +548,17 @@ class _CockpitSettingsSheetState extends State<_CockpitSettingsSheet> {
           title: 'SENSORS & AUDIO',
           children: [
             _DiagKeyValue(
+              label: 'Audio Capture',
+              value: c.audioStatusText,
+              valueColor: switch (c.audioStatus) {
+                SubsystemStatus.ok => CockpitTokens.liveGreen,
+                SubsystemStatus.down => CockpitTokens.errorRed,
+                SubsystemStatus.unknown => CockpitTokens.alertAccent,
+              },
+              valueKey: const Key('diag_audio_status'),
+            ),
+            const SizedBox(height: 8),
+            _DiagKeyValue(
               label: 'GPS Status',
               value: s.gpsAvailable
                   ? (s.gpsLat != null && s.gpsLon != null
@@ -561,9 +572,12 @@ class _CockpitSettingsSheetState extends State<_CockpitSettingsSheet> {
             const SizedBox(height: 8),
             _DiagKeyValue(
               label: 'GDL 90 (Stratux)',
-              value: c.gdl90Available ? 'OK (${c.gdl90TrafficCount} nearby)' : 'OFFLINE',
-              valueColor:
-                  c.gdl90Available ? CockpitTokens.liveGreen : CockpitTokens.textMuted,
+              value: c.radioStatusText,
+              valueColor: switch (c.radioStatus) {
+                SubsystemStatus.ok => CockpitTokens.liveGreen,
+                SubsystemStatus.down => CockpitTokens.alertAccent,
+                SubsystemStatus.unknown => CockpitTokens.textMuted,
+              },
               valueKey: const Key('diag_gdl90_status'),
             ),
             const SizedBox(height: 8),
