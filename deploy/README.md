@@ -119,7 +119,8 @@ Stratux packages unless `--with-stratux` is passed.
 These are the P5/P6 gates — the scripts are built and dev-verified, but the
 following need the real Pi:
 
-- **P5.1** — official `crispasr` arm64 binary runs `--server` with per-request
+- **P5.1** — official `crispasr` arm64 binary (release train `v0.8.61`, incl.
+  #689 — staged since 2026-12-18) runs `--server` with per-request
   hotwords; first on-hardware latency numbers vs the §6.4 ≤ 4 s target (dev
   baseline: p90 0.46 s — `frontend/daemon/reports/latency-baseline-2026-12-17-v9.md`).
 - **P5.2** — flutter-pi renders on the tethered 5" panel (800×480 + USB evdev

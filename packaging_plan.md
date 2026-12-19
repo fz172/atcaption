@@ -50,7 +50,7 @@ Install root `/opt/atcaption/`, state/logs `/var/lib/atcaption/`, run dir
 | Component | Fact |
 | --- | --- |
 | Model | `releases/model/model-q8_0.gguf` — v9, 504,498,240 bytes (only q8_0 ships; f16 excluded) |
-| CrispASR | Latest official release **v0.8.60** ships `crispasr-linux-arm64.tar.gz` (30,837,206 B). `v0.8.61+` (P4.9/P5.1 target) **not yet published** — packager defaults to `latest`, pin overridable |
+| CrispASR | Official release **v0.8.61** (2026-12-18, incl. #689) ships `crispasr-linux-arm64.tar.gz` (30,906,736 B; sha256 verified against the GitHub digest). Packager defaults to `latest` (resolves to v0.8.61), pin overridable |
 | Daemon | `frontend/daemon/` — **zero runtime dependencies** (pyproject `dependencies = []`), Python ≥3.11,<3.13; entrypoints `atcaption-daemon` / `atcaption-harness` / `atcaption-doctor` |
 | Shared code | B10 file-fallback (`ATCAPTION_SRC`): `normalize.py`, `wer.py`, `airports.py`, `transcribers/degeneration.py`, `postprocess/` (base, reranker, 12 plugins) — all pure stdlib (verified) |
 | Config | `config/`: `atc_hotwords.txt`, `aircraft_airlines_hotwords.txt`, `airport_coords.csv`, `airport_runways.csv`, `airport_frequencies.csv` (note: `airport_coords.csv` is gitignored/generated — packager requires it present locally) |
@@ -251,7 +251,7 @@ doctor, smoke test — is inside `install.sh`.
 
 | Task | After Phase 5 build | Remaining |
 | --- | --- | --- |
-| P5.1 ARM64 early check | Packager wired to official `crispasr-linux-arm64.tar.gz` (v0.8.60 latest; v0.8.61+ switch stays tracked with P4.9) | run `--server` on Pi + first on-hardware latency (§6.4) |
+| P5.1 ARM64 early check | Packager wired to official `crispasr-linux-arm64.tar.gz` (v0.8.61 latest incl. #689; switchback done 2026-12-18) | run `--server` on Pi + first on-hardware latency (§6.4) |
 | P5.2 flutter-pi runtime | Bundle + runtime staged; UI unit wired | render/touch/DPR on the 5" panel; finalize runtime lib list |
 | P5.3 Daemon dep audit | **Done**: zero runtime deps verified; venv+pip in install.sh | confirm clean install on Pi |
 | P5.4 Staging builder | **Done** (this plan's §4/§9) | — |
