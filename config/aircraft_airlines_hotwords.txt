@@ -20,17 +20,10 @@
 
 # --- General aviation: Cessna ---
 Cessna
-Cessna 152
-Cessna 172
 Skyhawk
-Cessna 182
 Skylane
-Cessna 206
-Cessna 210
-Cessna Caravan
 Caravan
 Citation
-Citation Bravo
 Conquest
 
 # --- General aviation: Piper ---
@@ -40,7 +33,7 @@ Warrior
 Archer
 Seneca
 Malibu
-Piper Cub
+Cub
 
 # --- General aviation: Beechcraft ---
 Beechcraft
@@ -54,11 +47,7 @@ Skipper
 # --- General aviation: modern composites / kits / others ---
 Mooney
 Cirrus
-SR20
-SR22
 Diamond
-DA40
-DA42
 RV
 Sling
 Sling TSi
@@ -71,13 +60,11 @@ Otter
 
 # --- Business / turboprop ---
 Pilatus
-PC-12
 TBM
 Gulfstream
 Challenger
 Legacy
 Phenom
-Dash 8
 
 # --- Commercial manufacturers ---
 Boeing
